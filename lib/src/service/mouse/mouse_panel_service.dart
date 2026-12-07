@@ -131,12 +131,15 @@ class MousePanelPlayer {
 
 class MousePanelSnapshot {
   final String groupId;
+  /// 群当前规则模板名（海豹 .set 切换），如 mouse / coc7。
+  final String system;
   final String endpointId;
   final int updatedAt;
   final List<MousePanelPlayer> players;
 
   const MousePanelSnapshot({
     required this.groupId,
+    required this.system,
     required this.endpointId,
     required this.updatedAt,
     required this.players,
@@ -166,6 +169,7 @@ class MousePanelSnapshot {
     players.sort((a, b) => a.name.compareTo(b.name));
     return MousePanelSnapshot(
       groupId: groupId,
+      system: json['system']?.toString() ?? '',
       endpointId: json['endpointId']?.toString() ?? '',
       updatedAt: _asInt(json['updatedAt']) ?? 0,
       players: List.unmodifiable(players),

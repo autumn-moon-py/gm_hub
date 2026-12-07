@@ -150,6 +150,11 @@ extension ProjectStoreRuntimeOps on ProjectStore {
     return _runtime.rollDice(expression);
   }
 
+  /// 注册本地骰子结果回调（房间 roll feed 同步）
+  void setLocalDiceReporter(void Function(String text)? reporter) {
+    _runtime.localDiceReporter = reporter;
+  }
+
   String rollPresetDice(int sides) {
     return _runtime.rollPresetDice(sides);
   }
@@ -279,8 +284,17 @@ extension ProjectStoreRuntimeOps on ProjectStore {
     return _runtime.updateTrackTags(trackId, tags);
   }
 
+  /// 后台补齐曲目 BPM（旧项目自动转换）。
+  void ensureTrackBpms({required Iterable<String> trackIds}) {
+    _runtime.ensureTrackBpms(trackIds: trackIds);
+  }
+
   void toggleLoop() {
     _runtime.toggleLoop();
+  }
+
+  void toggleRest() {
+    _runtime.toggleRest();
   }
 
   void setVolume(double value) {

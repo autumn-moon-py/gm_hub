@@ -13,7 +13,10 @@ class MainShellAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    final actions = buildMainShellActions(controller: controller);
+    final actions = buildMainShellActions(
+      context: context,
+      controller: controller,
+    );
     final theme = Theme.of(context);
     final appBarTheme = theme.appBarTheme;
     final backgroundColor =

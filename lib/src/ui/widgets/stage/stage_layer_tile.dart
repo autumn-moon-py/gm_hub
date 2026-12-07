@@ -11,11 +11,13 @@ class StageLayerTile extends StatelessWidget {
     required this.item,
     this.width,
     this.height,
+    this.textScale = 1,
   });
 
   final RenderItem item;
   final double? width;
   final double? height;
+  final double textScale;
 
   @override
   Widget build(BuildContext context) {
@@ -23,15 +25,16 @@ class StageLayerTile extends StatelessWidget {
       return SizedBox(width: width ?? 0, height: height ?? 0);
     }
 
-    // Text nodes: let content size itself via IntrinsicWidth/IntrinsicHeight
+    // 文字按物理尺寸直接布局，避免 Transform.scale 造成的模糊与位置偏移。
     if (item.type == NodeType.text) {
-      return IntrinsicWidth(
-        child: IntrinsicHeight(
-          child: RenderItemContent(
-            item: item,
-            renderedHeight: height,
-            showImagePlaceholder: true,
-          ),
+      return SizedBox(
+        width: width ?? item.baseWidth * textScale,
+        height: height ?? item.baseHeight * textScale,
+        child: RenderItemContent(
+          item: item,
+          renderedHeight: height,
+          showImagePlaceholder: true,
+          textScale: textScale,
         ),
       );
     }

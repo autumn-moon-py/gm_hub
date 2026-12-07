@@ -11,32 +11,37 @@ class RenderItemContent extends StatelessWidget {
     required this.item,
     required this.renderedHeight,
     required this.showImagePlaceholder,
+    this.textScale = 1,
   });
 
   final RenderItem item;
   final double? renderedHeight;
   final bool showImagePlaceholder;
 
+  /// 文字的物理缩放系数（世界缩放 x 视口缩放），用于直接按真实字号绘制。
+  final double textScale;
+
   @override
   Widget build(BuildContext context) {
     if (item.type == NodeType.text) {
-      final fontSize = (item.textFontSize ?? 34).clamp(8, 256).toDouble();
+      final scale = textScale.isFinite && textScale > 0 ? textScale : 1.0;
+      final fontSize =
+          ((item.textFontSize ?? 34).clamp(8, 256) * scale).toDouble();
       return Padding(
-        padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+        padding: EdgeInsets.fromLTRB(2 * scale, 1 * scale, 2 * scale, 1 * scale),
         child: Text(
           item.text ?? item.name,
-          maxLines: 1,
+          maxLines: null,
           softWrap: false,
           overflow: TextOverflow.visible,
-          strutStyle: StrutStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w700,
-            forceStrutHeight: true,
-          ),
           style: TextStyle(
             color: Color(_safeColor(item.textColorValue)),
             fontWeight: FontWeight.w700,
             fontSize: fontSize,
+            // 行框取字号本身，并让行距在上下均分，避免中文回退字体的
+            // ascender 留白随字号放大而越来越明显。
+            height: 1,
+            leadingDistribution: TextLeadingDistribution.even,
           ),
         ),
       );

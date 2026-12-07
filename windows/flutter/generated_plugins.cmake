@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  audio_decoder
   audioplayers_windows
   desktop_drop
   desktop_multi_window

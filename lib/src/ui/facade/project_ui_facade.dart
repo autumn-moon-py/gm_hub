@@ -52,6 +52,8 @@ class StageEditorFacade {
   ProjectStore get store => _store;
   Listenable get selectionListenable => _store.selectionListenable;
   Listenable get stageListenable => _store.stageListenable;
+  Listenable get textEditingListenable => _store.textEditingListenable;
+  String? get textEditingNodeId => _store.textEditingNodeId;
   Listenable get transformListenable => _store.transformListenable;
   Listenable selectionListenableForNode(String nodeId) =>
       _store.selectionListenableForNode(nodeId);
@@ -115,6 +117,13 @@ class StageEditorFacade {
     );
   }
 
+  void beginTextEditing(String nodeId) => _store.beginTextEditing(nodeId);
+  void endTextEditing() => _store.endTextEditing();
+  bool commitTextEditing(String nodeId, String text) =>
+      _store.commitTextEditing(nodeId, text);
+  void scaleTextFontSize(String nodeId, double factor) =>
+      _store.scaleTextFontSize(nodeId, factor);
+
   void setFlowViewport({
     required double width,
     required double height,
@@ -167,6 +176,8 @@ class LayerTreeFacade {
     _store.selectNode(id);
     _rangeSelectionAnchorId = id;
   }
+
+  void beginTextEditing(String nodeId) => _store.beginTextEditing(nodeId);
 
   void clearSelection() {
     _store.clearSelection();
@@ -320,6 +331,7 @@ class AudioControlFacade {
   void playPause() => _store.playPause();
   void stop() => _store.stop();
   void toggleLoop() => _store.toggleLoop();
+  void toggleRest() => _store.toggleRest();
   void setVolume(double value) => _store.setVolume(value);
   void clearAudioError() => _store.clearAudioError();
 }

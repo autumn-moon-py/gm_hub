@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../output/sync_render_payload.dart';
+import '../service/room/local_control_server.dart';
+import '../service/room/room_session.dart';
 import '../store/project_store.dart';
 
 class ProjectController extends GetxController {
@@ -14,6 +16,9 @@ class ProjectController extends GetxController {
     : store = ProjectStore(initialProjectFilePath: initialProjectFilePath);
 
   final ProjectStore store;
+
+  late final RoomSession roomSession = RoomSession(store: store);
+  LocalControlServer? _controlServer;
 
   int? _outputWindowId;
   String _lastSentSignature = '';
@@ -42,6 +47,11 @@ class ProjectController extends GetxController {
     store.audioListenable.addListener(_onAudioChanged);
     store.cocPanel.addListener(_onCocPanelChanged);
     store.mousePanel.addListener(_onMousePanelChanged);
+    roomSession.onVarAdjust = _applyRoomVarAdjust;
+    store.setLocalDiceReporter(roomSession.publishLocalRoll);
+    unawaited(roomSession.loadConfig());
+    _controlServer = LocalControlServer(controller: this);
+    unawaited(_controlServer!.start());
   }
 
   Future<dynamic> _handleMethodCall(MethodCall call, int fromWindowId) async {
@@ -154,16 +164,75 @@ class ProjectController extends GetxController {
     unawaited(_syncCocPanelWindow());
   }
 
-  /// 同一战斗窗口按当前群的数据自动切换 COC / 鼠鼠。
-  /// 两种卡的属性集互斥，鼠鼠有玩家时优先显示鼠鼠。
+  /// 网页改值：归一成 delta/set 后交给 COC 面板队列，由骰娘插件写回角色卡。
+  void _applyRoomVarAdjust(Map<String, dynamic> command) {
+    final userId = command['userId']?.toString() ?? '';
+    final groupId = command['groupId']?.toString() ?? '';
+    final key = command['key']?.toString() ?? '';
+    final op = command['op']?.toString() ?? '';
+    var value = (command['value'] as num?)?.toInt() ?? 0;
+    if (userId.isEmpty || key.isEmpty) {
+      return;
+    }
+    var normalizedOp = op;
+    if (op == 'add') {
+      normalizedOp = 'delta';
+    } else if (op == 'sub') {
+      normalizedOp = 'delta';
+      value = -value;
+    }
+    final queued = store.cocPanel.queueVarCommand(
+      userId: userId,
+      key: key,
+      op: normalizedOp,
+      value: value,
+      groupId: groupId,
+    );
+    if (!queued) {
+      debugPrint('[会话台] 数值调整未入队: $groupId $userId $key $op $value');
+    }
+  }
+
+  /// 同一战斗窗口按当前群的规则模板自动切换 COC / 鼠鼠。
+  /// 群规则由插件随快照上报（海豹 .set 的模板名），不能用属性键猜测，
+  /// 因为鼠鼠和 COC 都可能存在“生命值”等重名属性。
   Map<String, dynamic> _buildBattlePanelPayload() {
     final mouse = store.mousePanel.panelPayload;
     final coc = store.cocPanel.panelPayload;
     final mousePlayers = mouse['players'] as List<Object?>? ?? const [];
-    final useMouse = mousePlayers.isNotEmpty;
+    final useMouse = _useMousePanel(mousePlayers);
     final payload = Map<String, dynamic>.from(useMouse ? mouse : coc);
     payload['system'] = useMouse ? 'mouse' : 'coc';
     return payload;
+  }
+
+  /// 优先看群规则；插件未上报规则时回退到“鼠鼠有玩家优先”。
+  bool _useMousePanel(List<Object?> mousePlayers) {
+    final system = _configuredBattleSystem().toLowerCase();
+    if (system.contains('mouse')) {
+      return true;
+    }
+    if (system.contains('coc')) {
+      return false;
+    }
+    return mousePlayers.isNotEmpty;
+  }
+
+  /// 两个插件都会上报当前群规则，取最近更新的一份；都为空时返回空串。
+  String _configuredBattleSystem() {
+    final mouse = store.mousePanel.snapshot;
+    final coc = store.cocPanel.snapshot;
+    final mouseSystem = mouse?.system ?? '';
+    final cocSystem = coc?.system ?? '';
+    if (mouseSystem.isEmpty) {
+      return cocSystem;
+    }
+    if (cocSystem.isEmpty) {
+      return mouseSystem;
+    }
+    final mouseAt = mouse?.updatedAt ?? 0;
+    final cocAt = coc?.updatedAt ?? 0;
+    return mouseAt >= cocAt ? mouseSystem : cocSystem;
   }
 
   Future<void> _syncCocPanelWindow() async {
@@ -610,6 +679,8 @@ class ProjectController extends GetxController {
     store.cocPanel.removeListener(_onCocPanelChanged);
     store.mousePanel.removeListener(_onMousePanelChanged);
     store.removeListener(_onStoreChanged);
+    unawaited(_controlServer?.stop());
+    roomSession.dispose();
     store.dispose();
     super.onClose();
   }

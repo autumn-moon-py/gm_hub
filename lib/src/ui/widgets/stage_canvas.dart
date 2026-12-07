@@ -1,12 +1,14 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../model/project_model.dart';
 import '../../model/render_item.dart';
-import '../../render/render_item_content.dart';
 import 'stage/stage_hit_test.dart';
 import 'stage/stage_layer_tile.dart';
+import 'stage/text_layer_editor.dart';
 
 class StageCanvas extends StatelessWidget {
   final List<RenderItem> renderList;
@@ -23,6 +25,12 @@ class StageCanvas extends StatelessWidget {
   final ValueChanged<double> onScaleByWheel;
   final ValueChanged<double> onRotateByWheel;
   final void Function(double scaleX, double scaleY)? onViewportScalesChanged;
+  final Listenable textEditingListenable;
+  final ValueGetter<String?> textEditingIdResolver;
+  final ValueChanged<String> onTextEditRequest;
+  final void Function(String id, String text) onTextEditCommit;
+  final VoidCallback onTextEditCancel;
+  final void Function(String id, double factor) onTextScale;
 
   const StageCanvas({
     super.key,
@@ -40,6 +48,12 @@ class StageCanvas extends StatelessWidget {
     required this.onScaleByWheel,
     required this.onRotateByWheel,
     this.onViewportScalesChanged,
+    required this.textEditingListenable,
+    required this.textEditingIdResolver,
+    required this.onTextEditRequest,
+    required this.onTextEditCommit,
+    required this.onTextEditCancel,
+    required this.onTextScale,
   });
 
   bool _shouldKeepSelectionOnTap({
@@ -75,6 +89,10 @@ class StageCanvas extends StatelessWidget {
     return null;
   }
 
+  bool _usesUniformScale(RenderItem item) {
+    return item.type == NodeType.text || item.preserveAspect;
+  }
+
   double _itemWidth(
     RenderItem item, {
     required double scaleX,
@@ -82,7 +100,7 @@ class StageCanvas extends StatelessWidget {
   }) {
     return item.baseWidth *
         item.worldScale *
-        (item.preserveAspect ? uniformScale : scaleX);
+        (_usesUniformScale(item) ? uniformScale : scaleX);
   }
 
   double _itemHeight(
@@ -92,7 +110,61 @@ class StageCanvas extends StatelessWidget {
   }) {
     return item.baseHeight *
         item.worldScale *
-        (item.preserveAspect ? uniformScale : scaleY);
+        (_usesUniformScale(item) ? uniformScale : scaleY);
+  }
+
+  MouseCursor _cornerCursor(double signX, double signY) {
+    return signX == signY
+        ? SystemMouseCursors.resizeUpLeftDownRight
+        : SystemMouseCursors.resizeUpRightDownLeft;
+  }
+
+  Widget _buildCornerHandle({
+    required String nodeId,
+    required double signX,
+    required double signY,
+    required double itemWidth,
+    required double itemHeight,
+  }) {
+    const hitSize = 24.0;
+    return Positioned(
+      left: signX < 0 ? 0 : null,
+      right: signX > 0 ? 0 : null,
+      top: signY < 0 ? 0 : null,
+      bottom: signY > 0 ? 0 : null,
+      width: hitSize,
+      height: hitSize,
+      child: MouseRegion(
+        cursor: _cornerCursor(signX, signY),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (_) => onPanStart(),
+          onPanUpdate: (details) {
+            final extent = math.max(itemWidth, itemHeight);
+            if (extent <= 0) {
+              return;
+            }
+            final projected =
+                details.delta.dx * signX + details.delta.dy * signY;
+            final factor = (1 + projected / extent).clamp(0.5, 2.0);
+            onTextScale(nodeId, factor);
+          },
+          onPanEnd: (_) => onPanEnd(),
+          onPanCancel: onPanEnd,
+          child: Center(
+            child: Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: Colors.amber,
+                border: Border.all(color: Colors.white, width: 1),
+                borderRadius: BorderRadius.circular(1),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -106,9 +178,11 @@ class StageCanvas extends StatelessWidget {
           final scaleY = constraints.maxHeight / canvasHeight;
           onViewportScalesChanged?.call(scaleX, scaleY);
           final uniformScale = scaleX < scaleY ? scaleX : scaleY;
+          final editingId = textEditingIdResolver();
           final stageScene = RepaintBoundary(
             child: _StageCanvasScene(
               renderList: renderList,
+              editingId: editingId,
               scaleX: scaleX,
               scaleY: scaleY,
               uniformScale: uniformScale,
@@ -125,10 +199,14 @@ class StageCanvas extends StatelessWidget {
                       scaleY: scaleY,
                       useFullBoundsHit: true,
                     );
-                    if (hitId != null) {
-                      onItemTap(hitId);
-                    } else {
+                    if (hitId == null) {
                       onBlankTap();
+                      return;
+                    }
+                    onItemTap(hitId);
+                    final hitItem = _findRenderItemById(hitId);
+                    if (hitItem != null && hitItem.type == NodeType.text) {
+                      onTextEditRequest(hitId);
                     }
                   },
             onTapDown: isOutputMode
@@ -152,10 +230,18 @@ class StageCanvas extends StatelessWidget {
                       onBlankTap();
                     }
                   },
-            onPanUpdate: isOutputMode ? null : (d) => onPanDelta(d.delta * 3.0),
-            onPanStart: isOutputMode ? null : (_) => onPanStart(),
-            onPanEnd: isOutputMode ? null : (_) => onPanEnd(),
-            onPanCancel: isOutputMode ? null : onPanEnd,
+            onPanUpdate: isOutputMode ||
+                    editingId != null ||
+                    scaleX <= 0 ||
+                    scaleY <= 0
+                ? null
+                : (d) => onPanDelta(
+                      Offset(d.delta.dx / scaleX, d.delta.dy / scaleY),
+                    ),
+            onPanStart:
+                isOutputMode || editingId != null ? null : (_) => onPanStart(),
+            onPanEnd: isOutputMode || editingId != null ? null : (_) => onPanEnd(),
+            onPanCancel: isOutputMode || editingId != null ? null : onPanEnd,
             child: Listener(
               onPointerSignal: isOutputMode
                   ? null
@@ -187,7 +273,8 @@ class StageCanvas extends StatelessWidget {
                         final selectedItem = _findRenderItemById(
                           selectedIdResolver(),
                         );
-                        if (selectedItem == null) {
+                        if (selectedItem == null ||
+                            selectedItem.id == editingId) {
                           return const SizedBox.shrink();
                         }
                         final isText = selectedItem.type == NodeType.text;
@@ -201,57 +288,131 @@ class StageCanvas extends StatelessWidget {
                           scaleY: scaleY,
                           uniformScale: uniformScale,
                         );
+                        // 外扩一个手柄半径，保证角点手柄判定区完整落在 Stack 内。
+                        const handleInset = 12.0;
                         return Positioned(
-                          left: selectedItem.worldPosition.dx * scaleX,
-                          top: selectedItem.worldPosition.dy * scaleY,
-                          child: IgnorePointer(
-                            child: Transform.rotate(
-                              angle: selectedItem.worldRotation,
-                              alignment: Alignment.center,
-                              child: isText
-                                  ? Transform.scale(
-                                      scale: selectedItem.worldScale,
-                                      alignment: Alignment.center,
-                                      child: IntrinsicWidth(
-                                        child: IntrinsicHeight(
-                                          child: Stack(
-                                            children: [
-                                              // Invisible content to size the stack
-                                              Opacity(
-                                                opacity: 0,
-                                                child: RenderItemContent(
-                                                  item: selectedItem,
-                                                  renderedHeight: null,
-                                                  showImagePlaceholder: true,
-                                                ),
-                                              ),
-                                              // Border overlay
-                                              Positioned.fill(
-                                                child: DecoratedBox(
-                                                  decoration: BoxDecoration(
-                                                    border: Border.all(
-                                                      color: Colors.amber,
-                                                      width: 3,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
+                          left: selectedItem.worldPosition.dx * scaleX -
+                              handleInset,
+                          top: selectedItem.worldPosition.dy * scaleY -
+                              handleInset,
+                          child: Transform.rotate(
+                            angle: selectedItem.worldRotation,
+                            alignment: Alignment.center,
+                            child: SizedBox(
+                              width: itemWidth + handleInset * 2,
+                              height: itemHeight + handleInset * 2,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Positioned(
+                                    left: handleInset,
+                                    top: handleInset,
+                                    width: itemWidth,
+                                    height: itemHeight,
+                                    child: IgnorePointer(
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          border: Border.all(
+                                            color: Colors.amber,
+                                            width: 1.5,
                                           ),
                                         ),
                                       ),
-                                    )
-                                  : Container(
-                                      width: itemWidth,
-                                      height: itemHeight,
-                                      decoration: BoxDecoration(
-                                        border: Border.all(
-                                          color: Colors.amber,
-                                          width: 3,
-                                        ),
+                                    ),
+                                  ),
+                                  if (isText && !selectedItem.lockedByAncestor) ...[
+                                    _buildCornerHandle(
+                                      nodeId: selectedItem.id,
+                                      signX: -1,
+                                      signY: -1,
+                                      itemWidth: itemWidth,
+                                      itemHeight: itemHeight,
+                                    ),
+                                    _buildCornerHandle(
+                                      nodeId: selectedItem.id,
+                                      signX: 1,
+                                      signY: -1,
+                                      itemWidth: itemWidth,
+                                      itemHeight: itemHeight,
+                                    ),
+                                    _buildCornerHandle(
+                                      nodeId: selectedItem.id,
+                                      signX: -1,
+                                      signY: 1,
+                                      itemWidth: itemWidth,
+                                      itemHeight: itemHeight,
+                                    ),
+                                    _buildCornerHandle(
+                                      nodeId: selectedItem.id,
+                                      signX: 1,
+                                      signY: 1,
+                                      itemWidth: itemWidth,
+                                      itemHeight: itemHeight,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    ListenableBuilder(
+                      listenable: textEditingListenable,
+                      builder: (context, child) {
+                        final editing = textEditingIdResolver();
+                        if (editing == null) {
+                          return const SizedBox.shrink();
+                        }
+                        final item = _findRenderItemById(editing);
+                        if (item == null || item.type != NodeType.text) {
+                          return const SizedBox.shrink();
+                        }
+                        return Positioned(
+                          left: item.worldPosition.dx * scaleX -
+                              TextLayerEditor.horizontalSlack,
+                          top: item.worldPosition.dy * scaleY -
+                              TextLayerEditor.verticalSlack,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Transform.rotate(
+                                angle: item.worldRotation,
+                                alignment: Alignment.center,
+                                child: TextLayerEditor(
+                                  key: ValueKey('text-editor-$editing'),
+                                  item: item,
+                                  textScale: item.worldScale * uniformScale,
+                                  onCommit: (text) =>
+                                      onTextEditCommit(editing, text),
+                                  onCancel: onTextEditCancel,
+                                ),
+                              ),
+                              // 操作提示固定在文字上方，不随文字旋转。
+                              Positioned(
+                                left: TextLayerEditor.horizontalSlack,
+                                top: -26,
+                                child: IgnorePointer(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xCC000000),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: const Text(
+                                      'Enter 换行 · Ctrl+Enter 完成 · Esc 取消',
+                                      style: TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 10,
                                       ),
                                     ),
-                            ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         );
                       },
@@ -270,12 +431,14 @@ class StageCanvas extends StatelessWidget {
 class _StageCanvasScene extends StatelessWidget {
   const _StageCanvasScene({
     required this.renderList,
+    required this.editingId,
     required this.scaleX,
     required this.scaleY,
     required this.uniformScale,
   });
 
   final List<RenderItem> renderList;
+  final String? editingId;
   final double scaleX;
   final double scaleY;
   final double uniformScale;
@@ -286,32 +449,32 @@ class _StageCanvasScene extends StatelessWidget {
       clipBehavior: Clip.hardEdge,
       children: [
         for (final item in renderList)
-          Positioned(
-            left: item.worldPosition.dx * scaleX,
-            top: item.worldPosition.dy * scaleY,
-            child: Opacity(
-              opacity: item.visible ? item.opacity : 0,
-              child: Transform.rotate(
-                angle: item.worldRotation,
-                alignment: Alignment.center,
-                child: item.type == NodeType.text
-                    ? Transform.scale(
-                        scale: item.worldScale,
-                        alignment: Alignment.center,
-                        child: StageLayerTile(item: item),
-                      )
-                    : StageLayerTile(
-                        item: item,
-                        width: item.baseWidth *
-                            item.worldScale *
-                            (item.preserveAspect ? uniformScale : scaleX),
-                        height: item.baseHeight *
-                            item.worldScale *
-                            (item.preserveAspect ? uniformScale : scaleY),
-                      ),
+          if (item.id != editingId)
+            Positioned(
+              left: item.worldPosition.dx * scaleX,
+              top: item.worldPosition.dy * scaleY,
+              child: Opacity(
+                opacity: item.visible ? item.opacity : 0,
+                child: Transform.rotate(
+                  angle: item.worldRotation,
+                  alignment: Alignment.center,
+                  child: StageLayerTile(
+                    item: item,
+                    textScale: item.worldScale * uniformScale,
+                    width: item.baseWidth *
+                        item.worldScale *
+                        ((item.type == NodeType.text || item.preserveAspect)
+                            ? uniformScale
+                            : scaleX),
+                    height: item.baseHeight *
+                        item.worldScale *
+                        ((item.type == NodeType.text || item.preserveAspect)
+                            ? uniformScale
+                            : scaleY),
+                  ),
+                ),
               ),
             ),
-          ),
         if (renderList.isEmpty)
           const Center(
             child: Text(

@@ -274,13 +274,16 @@ class _CocPanelWindowAppState extends State<CocPanelWindowApp> {
                 style: TextStyle(fontSize: 11, color: statusColor),
               ),
               const SizedBox(width: 2),
-              IconButton(
-                onPressed: _requestRefresh,
-                tooltip: '手动刷新同步',
-                icon: const Icon(Icons.refresh, size: 18),
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              Semantics(
+                container: true,
+                child: IconButton(
+                  onPressed: _requestRefresh,
+                  tooltip: '手动刷新同步',
+                  icon: const Icon(Icons.refresh, size: 18),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                ),
               ),
             ],
           ),

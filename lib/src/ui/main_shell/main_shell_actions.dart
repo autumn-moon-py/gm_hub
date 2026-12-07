@@ -2,14 +2,17 @@ import 'package:flutter/material.dart';
 
 import '../../controller/project_controller.dart';
 import '../../store/project_store.dart';
+import '../widgets/room_panel.dart';
 
 Widget buildMainMenuButton({
   required BuildContext context,
   required ProjectController controller,
 }) {
-  return PopupMenuButton<String>(
-    tooltip: '菜单',
-    onSelected: (value) async {
+  return Semantics(
+    container: true,
+    child: PopupMenuButton<String>(
+      tooltip: '菜单',
+      onSelected: (value) async {
       if (value == 'new_project') {
         _showCreateProjectDialog(context, controller);
         return;
@@ -67,14 +70,25 @@ Widget buildMainMenuButton({
         child: Text('转换为新版本格式'),
       ),
     ],
-    icon: const Icon(Icons.menu),
+      icon: const Icon(Icons.menu),
+    ),
   );
 }
 
 List<Widget> buildMainShellActions({
+  required BuildContext context,
   required ProjectController controller,
 }) {
   return [
+    TextButton(
+      onPressed: () {
+        showDialog<void>(
+          context: context,
+          builder: (_) => RoomPanel(session: controller.roomSession),
+        );
+      },
+      child: const Text('会话台'),
+    ),
     TextButton(
       onPressed: controller.openOutputWindow,
       child: const Text('输出窗口'),

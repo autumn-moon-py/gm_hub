@@ -446,22 +446,25 @@ class _MusicWindowAppState extends State<MusicWindowApp> {
     final iconColor = !enabled
         ? const Color(0xFFB0BEC5)
         : (active ? _accent : const Color(0xFF546E7A));
-    return Tooltip(
-      message: active ? '关闭搜索' : '搜索音频',
-      child: Material(
-        color: active ? _accentSoft : Colors.white,
-        shape: CircleBorder(
-          side: BorderSide(
-            color: active ? const Color(0xFFAFD8D2) : _cardBorder,
+    return Semantics(
+      container: true,
+      child: Tooltip(
+        message: active ? '关闭搜索' : '搜索音频',
+        child: Material(
+          color: active ? _accentSoft : Colors.white,
+          shape: CircleBorder(
+            side: BorderSide(
+              color: active ? const Color(0xFFAFD8D2) : _cardBorder,
+            ),
           ),
-        ),
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: enabled ? _toggleSearch : null,
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: Icon(Icons.search_rounded, size: 18, color: iconColor),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: enabled ? _toggleSearch : null,
+            child: SizedBox(
+              width: 32,
+              height: 32,
+              child: Icon(Icons.search_rounded, size: 18, color: iconColor),
+            ),
           ),
         ),
       ),
@@ -505,26 +508,29 @@ class _MusicWindowAppState extends State<MusicWindowApp> {
     required VoidCallback? onTap,
     bool active = false,
   }) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: active ? _accentSoft : Colors.white,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(
-            color: active ? const Color(0xFFAFD8D2) : _cardBorder,
+    return Semantics(
+      container: true,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: active ? _accentSoft : Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(
+              color: active ? const Color(0xFFAFD8D2) : _cardBorder,
+            ),
           ),
-        ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: onTap,
-          child: SizedBox(
-            width: 36,
-            height: 36,
-            child: Icon(
-              icon,
-              size: 19,
-              color: active ? _accent : const Color(0xFF546E7A),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: onTap,
+            child: SizedBox(
+              width: 36,
+              height: 36,
+              child: Icon(
+                icon,
+                size: 19,
+                color: active ? _accent : const Color(0xFF546E7A),
+              ),
             ),
           ),
         ),
@@ -581,19 +587,22 @@ class _MusicWindowAppState extends State<MusicWindowApp> {
           ),
           suffixIcon: _query.isEmpty
               ? null
-              : IconButton(
-                  onPressed: _clearQuery,
-                  tooltip: '清空',
-                  splashRadius: 14,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 32,
-                    minHeight: 28,
-                  ),
-                  icon: const Icon(
-                    Icons.close_rounded,
-                    size: 16,
-                    color: _muted,
+              : Semantics(
+                  container: true,
+                  child: IconButton(
+                    onPressed: _clearQuery,
+                    tooltip: '清空',
+                    splashRadius: 14,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 28,
+                    ),
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: _muted,
+                    ),
                   ),
                 ),
           suffixIconConstraints: const BoxConstraints(

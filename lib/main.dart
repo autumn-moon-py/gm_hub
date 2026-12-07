@@ -6,6 +6,7 @@ import 'src/app.dart';
 import 'src/coc_panel_window_app.dart';
 import 'src/error/global_exception_handler.dart';
 import 'src/dice_window_app.dart';
+import 'src/error/semantics_orphan_reporter.dart';
 import 'src/music_window_app.dart';
 import 'src/output_window_app.dart';
 
@@ -24,22 +25,25 @@ Future<void> main(List<String> args) async {
       (multiWindowIndex >= 0 || isOutputMarker);
   final isDiceWindow = isDiceMarker;
 
+  final windowLabel = isDiceMarker
+      ? '骰子窗口'
+      : isMusicMarker
+      ? '音乐窗口'
+      : isCocPanelMarker
+      ? 'COC 战斗面板'
+      : isOutputWindow
+      ? '输出窗口'
+      : '主窗口';
+
   final exceptionHandler = GlobalExceptionHandler(
     navigatorKey: navigatorKey,
-    windowLabel: isDiceMarker
-        ? '骰子窗口'
-        : isMusicMarker
-        ? '音乐窗口'
-        : isCocPanelMarker
-        ? 'COC 战斗面板'
-        : isOutputWindow
-        ? '输出窗口'
-        : '主窗口',
+    windowLabel: windowLabel,
   );
 
   runZonedGuarded(() {
     WidgetsFlutterBinding.ensureInitialized();
     exceptionHandler.install();
+    startSemanticsOrphanReporter(windowLabel);
 
     if (isMusicMarker) {
       var windowId = 0;

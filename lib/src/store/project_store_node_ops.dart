@@ -285,6 +285,41 @@ extension ProjectStoreNodeOps on ProjectStore {
     _onProjectChanged();
   }
 
+  /// 角点缩放文字时直接调整字号，避免拉伸位图导致模糊。
+  void scaleTextFontSize(String nodeId, double factor) {
+    if (nodeId.isEmpty || nodeId == 'root' || !factor.isFinite || factor <= 0) {
+      return;
+    }
+    if (_isNodeLockedByAncestorsOrSelf(nodeId)) {
+      return;
+    }
+    final node = _findNodeById(_project.root, nodeId);
+    if (node == null || !node.isText) {
+      return;
+    }
+    final current = (node.fontSize ?? 34).clamp(8.0, 256.0);
+    final next = (current * factor).clamp(8.0, 256.0).toDouble();
+    if ((next - current).abs() < 0.05) {
+      return;
+    }
+    if (_dragUndoTransactionActive) {
+      if (!_dragUndoSnapshotCaptured) {
+        _pushLayerHistorySnapshot();
+        _dragUndoSnapshotCaptured = true;
+      }
+    } else {
+      _pushLayerHistorySnapshot();
+    }
+    _project = _project.copyWith(
+      root: _mutateNode(
+        _project.root,
+        nodeId,
+        (item) => item.copyWith(fontSize: next),
+      ),
+    );
+    _onProjectChanged();
+  }
+
   void rotateSelection(double deltaRadians) {
     final selectedId = _selection;
     if (selectedId == null || selectedId == 'root') {

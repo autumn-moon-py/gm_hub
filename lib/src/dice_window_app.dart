@@ -373,13 +373,16 @@ class _DiceWindowAppState extends State<DiceWindowApp> {
                           hintText: '例如：2d6+1',
                           suffixIcon: value.text.isEmpty
                               ? null
-                              : IconButton(
-                                  tooltip: '清空',
-                                  onPressed: () {
-                                    _formulaController.clear();
-                                    setState(() {});
-                                  },
-                                  icon: const Icon(Icons.close, size: 18),
+                              : Semantics(
+                                  container: true,
+                                  child: IconButton(
+                                    tooltip: '清空',
+                                    onPressed: () {
+                                      _formulaController.clear();
+                                      setState(() {});
+                                    },
+                                    icon: const Icon(Icons.close, size: 18),
+                                  ),
                                 ),
                           suffixIconConstraints: const BoxConstraints(
                             minWidth: 28,

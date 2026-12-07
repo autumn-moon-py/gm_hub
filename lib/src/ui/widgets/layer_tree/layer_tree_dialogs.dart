@@ -9,6 +9,7 @@ Future<void> showLayerRenameDialog(
   required LayerTreeFacade facade,
   String? targetId,
 }) async {
+  Tooltip.dismissAllToolTips();
   // 确保目标节点被选中，但不触发 selectNode 的 toggle 行为
   // （selectNode 在节点已唯一选中时会 clearSelection，导致重命名失败）
   final effectiveTargetId = targetId ?? facade.selection;
@@ -35,11 +36,17 @@ Future<void> showLayerRenameDialog(
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () {
+              FocusManager.instance.primaryFocus?.unfocus();
+              Navigator.pop(context);
+            },
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
+            onPressed: () {
+              FocusManager.instance.primaryFocus?.unfocus();
+              Navigator.pop(context, controller.text);
+            },
             child: const Text('确定'),
           ),
         ],
@@ -62,6 +69,10 @@ void handleLayerNodeActivate(
     facade.toggleMultiSelect(node.id);
   } else {
     facade.selectNode(node.id);
+  }
+  if (node.isText) {
+    facade.beginTextEditing(node.id);
+    return;
   }
   if (node.isGroup || !facade.isNodeAssetMissing(node.id)) {
     return;
@@ -89,6 +100,7 @@ Future<void> showMissingNodeAssetDialog(
   required LayerTreeFacade facade,
   required NodeModel node,
 }) async {
+  Tooltip.dismissAllToolTips();
   final path = facade.getNodeAssetPath(node.id) ?? '';
   final message = '素材文件不存在，请重新选择路径。\n$path';
   final relink = await showDialog<bool>(

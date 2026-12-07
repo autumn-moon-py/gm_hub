@@ -29,6 +29,8 @@ Future<void> showLayerNodeContextMenu({
   if (overlay is! RenderBox) {
     return;
   }
+  // 菜单的 BlockSemantics 会遮住仍显示的 Tooltip，先收起避免孤儿语义节点。
+  Tooltip.dismissAllToolTips();
   final action = await showMenu<String>(
     context: context,
     position: RelativeRect.fromRect(

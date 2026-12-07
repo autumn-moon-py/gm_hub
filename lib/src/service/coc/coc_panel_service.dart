@@ -50,12 +50,15 @@ class CocPanelPlayer {
 
 class CocPanelSnapshot {
   final String groupId;
+  /// 群当前规则模板名（海豹 .set 切换），如 coc7 / mouse。
+  final String system;
   final String endpointId;
   final int updatedAt;
   final List<CocPanelPlayer> players;
 
   const CocPanelSnapshot({
     required this.groupId,
+    required this.system,
     required this.endpointId,
     required this.updatedAt,
     required this.players,
@@ -93,6 +96,7 @@ class CocPanelSnapshot {
     });
     return CocPanelSnapshot(
       groupId: groupId,
+      system: json['system']?.toString() ?? '',
       endpointId: json['endpointId']?.toString() ?? '',
       updatedAt: _asInt(json['updatedAt']) ?? 0,
       players: List.unmodifiable(players),
@@ -107,6 +111,7 @@ class CocPanelCommand {
   final String userId;
   final String op;
   final int value;
+  final String? key;
 
   const CocPanelCommand({
     required this.seq,
@@ -115,6 +120,7 @@ class CocPanelCommand {
     required this.userId,
     required this.op,
     required this.value,
+    this.key,
   });
 
   Map<String, Object?> toJson() => {
@@ -124,6 +130,7 @@ class CocPanelCommand {
         'userId': userId,
         'op': op,
         'value': value,
+        if (key != null) 'key': key,
       };
 }
 
@@ -244,6 +251,45 @@ class CocPanelService extends ChangeNotifier {
         userId: userId,
         op: op,
         value: value,
+      ),
+    );
+    return true;
+  }
+
+  /// 网页调整任意属性/技能时调用；返回 false 表示当前快照里没有该玩家。
+  /// 群号为空时退回当前配置的群；网页传来的群号可用于未配置群号的场景。
+  bool queueVarCommand({
+    required String userId,
+    required String key,
+    required String op,
+    required int value,
+    String groupId = '',
+  }) {
+    if (op != 'delta' && op != 'set') {
+      return false;
+    }
+    if (key.isEmpty) {
+      return false;
+    }
+    final normalized = _normalizeGroupId(groupId);
+    final current = normalized.isNotEmpty
+        ? _snapshots[normalized]
+        : _selectedSnapshot;
+    if (current == null) {
+      return false;
+    }
+    if (!current.players.any((player) => player.userId == userId)) {
+      return false;
+    }
+    _pending.add(
+      CocPanelCommand(
+        seq: _nextSeq++,
+        type: 'var',
+        groupId: current.groupId,
+        userId: userId,
+        op: op,
+        value: value,
+        key: key,
       ),
     );
     return true;

@@ -32,6 +32,8 @@ class _DicePanelState extends State<DicePanel> {
   final ScrollController _feedScrollController = ScrollController();
   final List<_DiceFeedEntry> _feed = <_DiceFeedEntry>[];
   int _seenQqCount = 0;
+  int _seenRoomRollCount = 0;
+  Listenable? _roomSessionListenable;
   bool _feedScrollScheduled = false;
   bool _fateDifficultyVisible = false;
   FateDiceModifierMode _fateModifierMode = FateDiceModifierMode.none;
@@ -44,6 +46,12 @@ class _DicePanelState extends State<DicePanel> {
     );
     _fateDifficultyController = TextEditingController();
     _qqGroupController = TextEditingController(text: widget.facade.qqGroupId);
+    if (Get.isRegistered<ProjectController>()) {
+      final session = Get.find<ProjectController>().roomSession;
+      _roomSessionListenable = session;
+      _seenRoomRollCount = session.rolls.length;
+      session.addListener(_onRoomSessionChanged);
+    }
   }
 
   @override
@@ -56,6 +64,7 @@ class _DicePanelState extends State<DicePanel> {
 
   @override
   void dispose() {
+    _roomSessionListenable?.removeListener(_onRoomSessionChanged);
     _formulaController.dispose();
     _fateBonusController.dispose();
     _fateDifficultyController.dispose();
@@ -82,10 +91,13 @@ class _DicePanelState extends State<DicePanel> {
   Widget _collapsedPanel() {
     return Column(
       children: [
-        IconButton(
-          onPressed: widget.facade.toggleDicePanelCollapsed,
-          tooltip: '展开骰子面板',
-          icon: const Icon(Icons.chevron_right),
+        Semantics(
+          container: true,
+          child: IconButton(
+            onPressed: widget.facade.toggleDicePanelCollapsed,
+            tooltip: '展开骰子面板',
+            icon: const Icon(Icons.chevron_right),
+          ),
         ),
         const SizedBox(height: 8),
         const Text(
@@ -103,6 +115,7 @@ class _DicePanelState extends State<DicePanel> {
         final isVeryNarrow = constraints.maxWidth < 140;
         final darkDiceEnabled = widget.facade.darkDiceEnabled;
         _syncQqMessages();
+        _syncRoomRolls();
         return Padding(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
           child: SingleChildScrollView(
@@ -119,17 +132,23 @@ class _DicePanelState extends State<DicePanel> {
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
-                    IconButton(
-                      onPressed: () =>
-                          Get.find<ProjectController>().openDiceWindow(),
-                      tooltip: '弹出为独立窗口',
-                      icon: const Icon(Icons.open_in_new, size: 18),
-                      visualDensity: VisualDensity.compact,
+                    Semantics(
+                      container: true,
+                      child: IconButton(
+                        onPressed: () =>
+                            Get.find<ProjectController>().openDiceWindow(),
+                        tooltip: '弹出为独立窗口',
+                        icon: const Icon(Icons.open_in_new, size: 18),
+                        visualDensity: VisualDensity.compact,
+                      ),
                     ),
-                    IconButton(
-                      onPressed: widget.facade.toggleDicePanelCollapsed,
-                      tooltip: '折叠骰子面板',
-                      icon: const Icon(Icons.chevron_left),
+                    Semantics(
+                      container: true,
+                      child: IconButton(
+                        onPressed: widget.facade.toggleDicePanelCollapsed,
+                        tooltip: '折叠骰子面板',
+                        icon: const Icon(Icons.chevron_left),
+                      ),
                     ),
                   ],
                 ),
@@ -308,13 +327,16 @@ class _DicePanelState extends State<DicePanel> {
                           hintText: '例如：2d6+1',
                           suffixIcon: value.text.isEmpty
                               ? null
-                              : IconButton(
-                                  tooltip: '清空',
-                                  onPressed: () {
-                                    _formulaController.clear();
-                                    setState(() {});
-                                  },
-                                  icon: const Icon(Icons.close, size: 18),
+                              : Semantics(
+                                  container: true,
+                                  child: IconButton(
+                                    tooltip: '清空',
+                                    onPressed: () {
+                                      _formulaController.clear();
+                                      setState(() {});
+                                    },
+                                    icon: const Icon(Icons.close, size: 18),
+                                  ),
                                 ),
                           suffixIconConstraints: const BoxConstraints(
                             minWidth: 28,
@@ -495,10 +517,14 @@ class _DicePanelState extends State<DicePanel> {
             style: TextStyle(
               fontSize: 12,
               height: 1.35,
-              color: entry.fromQq
+              color: entry.fromRoom
+                  ? const Color(0xFF1F5F3F)
+                  : entry.fromQq
                   ? const Color(0xFF0B5C86)
                   : const Color(0xFF1F2D36),
-              fontWeight: entry.fromQq ? FontWeight.w600 : FontWeight.w400,
+              fontWeight: entry.fromQq || entry.fromRoom
+                  ? FontWeight.w600
+                  : FontWeight.w400,
             ),
           ),
         );
@@ -530,6 +556,55 @@ class _DicePanelState extends State<DicePanel> {
       _trimFeed();
     });
     _scheduleFeedScrollToBottom();
+  }
+
+  void _onRoomSessionChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _syncRoomRolls();
+    });
+  }
+
+  /// 把房间广播的骰点并入同一消息流，让主持人不用额外开网页。
+  void _syncRoomRolls() {
+    if (!Get.isRegistered<ProjectController>()) {
+      return;
+    }
+    final rolls = Get.find<ProjectController>().roomSession.rolls;
+    if (rolls.length < _seenRoomRollCount) {
+      _seenRoomRollCount = rolls.length;
+      return;
+    }
+    if (rolls.length == _seenRoomRollCount) {
+      return;
+    }
+    for (var i = _seenRoomRollCount; i < rolls.length; i += 1) {
+      final text = _formatRoomRoll(rolls[i]);
+      if (text.isNotEmpty) {
+        _feed.add(
+          _DiceFeedEntry(text: text, fromQq: false, fromRoom: true),
+        );
+      }
+    }
+    _seenRoomRollCount = rolls.length;
+    _trimFeed();
+    _scheduleFeedScrollToBottom();
+  }
+
+  String _formatRoomRoll(Map<String, dynamic> roll) {
+    final name = roll['name']?.toString() ?? '玩家';
+    final detail = roll['detail']?.toString() ?? '';
+    if (detail.isNotEmpty) {
+      return '$name：$detail';
+    }
+    final expr = roll['expr']?.toString() ?? '';
+    final total = roll['total'];
+    if (expr.isEmpty) {
+      return '';
+    }
+    return '$name：$expr = $total';
   }
 
   void _trimFeed() {
@@ -568,6 +643,9 @@ class _DicePanelState extends State<DicePanel> {
     setState(() {
       _feed.clear();
       _seenQqCount = 0;
+      _seenRoomRollCount = Get.isRegistered<ProjectController>()
+          ? Get.find<ProjectController>().roomSession.rolls.length
+          : 0;
       _fateDifficultyController.clear();
     });
   }
@@ -639,6 +717,11 @@ class _DicePanelState extends State<DicePanel> {
 class _DiceFeedEntry {
   final String text;
   final bool fromQq;
+  final bool fromRoom;
 
-  const _DiceFeedEntry({required this.text, required this.fromQq});
+  const _DiceFeedEntry({
+    required this.text,
+    required this.fromQq,
+    this.fromRoom = false,
+  });
 }

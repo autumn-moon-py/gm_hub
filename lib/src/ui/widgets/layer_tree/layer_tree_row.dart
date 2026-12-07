@@ -398,6 +398,12 @@ class _LayerTreeRowBody extends StatelessWidget {
   final VoidCallback onToggleLocked;
   final ValueChanged<String> onMenuSelected;
 
+  /// Tooltip 依赖 OverlayPortal 的语义遍历链接，多个按钮合并到同一语义节点时
+  /// 容易产生孤儿节点并触发 Windows AXTree 报错，这里给每个按钮独立节点。
+  Widget _isolated(Widget child) {
+    return Semantics(container: true, child: child);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -406,12 +412,14 @@ class _LayerTreeRowBody extends StatelessWidget {
       child: Row(
         children: [
           if (node.isGroup)
-            IconButton(
-              iconSize: 18,
-              onPressed: onToggleCollapse,
-              tooltip: collapsed ? '展开' : '折叠',
-              icon: Icon(
-                collapsed ? Icons.chevron_right : Icons.expand_more,
+            _isolated(
+              IconButton(
+                iconSize: 18,
+                onPressed: onToggleCollapse,
+                tooltip: collapsed ? '展开' : '折叠',
+                icon: Icon(
+                  collapsed ? Icons.chevron_right : Icons.expand_more,
+                ),
               ),
             )
           else
@@ -427,45 +435,56 @@ class _LayerTreeRowBody extends StatelessWidget {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              node.name,
+              node.isText && (node.text?.trim().isNotEmpty ?? false)
+                  ? node.text!.trim()
+                  : node.name,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 13),
             ),
           ),
           if (isAssetMissing)
-            IconButton(
-              iconSize: 18,
-              tooltip: '素材丢失，点击重新选择文件',
-              onPressed: onRelinkAsset,
-              icon: const Icon(
-                Icons.warning_amber_rounded,
-                color: Color(0xFFC62828),
+            _isolated(
+              IconButton(
+                iconSize: 18,
+                tooltip: '素材丢失，点击重新选择文件',
+                onPressed: onRelinkAsset,
+                icon: const Icon(
+                  Icons.warning_amber_rounded,
+                  color: Color(0xFFC62828),
+                ),
               ),
             ),
-          IconButton(
-            iconSize: 18,
-            onPressed: onToggleVisible,
-            tooltip: '显示/隐藏',
-            icon: Icon(
-              node.visible
-                  ? Icons.visibility
-                  : Icons.visibility_off,
+          _isolated(
+            IconButton(
+              iconSize: 18,
+              onPressed: onToggleVisible,
+              tooltip: '显示/隐藏',
+              icon: Icon(
+                node.visible
+                    ? Icons.visibility
+                    : Icons.visibility_off,
+              ),
             ),
           ),
-          IconButton(
-            iconSize: 18,
-            onPressed: onToggleLocked,
-            tooltip: '锁定/解锁',
-            icon: Icon(node.locked ? Icons.lock : Icons.lock_open),
+          _isolated(
+            IconButton(
+              iconSize: 18,
+              onPressed: onToggleLocked,
+              tooltip: '锁定/解锁',
+              icon: Icon(node.locked ? Icons.lock : Icons.lock_open),
+            ),
           ),
-          PopupMenuButton<String>(
-            iconSize: 18,
-            padding: EdgeInsets.zero,
-            tooltip: '更多操作',
-            onSelected: onMenuSelected,
-            itemBuilder: (context) {
-              return buildLayerTreeNodeMenuItems(node: node);
-            },
+          _isolated(
+            PopupMenuButton<String>(
+              iconSize: 18,
+              padding: EdgeInsets.zero,
+              tooltip: '更多操作',
+              onSelected: onMenuSelected,
+              itemBuilder: (context) {
+                return buildLayerTreeNodeMenuItems(node: node);
+              },
+            ),
           ),
         ],
       ),

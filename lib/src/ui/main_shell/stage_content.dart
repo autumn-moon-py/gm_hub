@@ -23,7 +23,10 @@ class StageContent extends StatelessWidget {
           const SizedBox(height: 8),
           Expanded(
             child: ListenableBuilder(
-              listenable: ui.stage.stageListenable,
+              listenable: Listenable.merge([
+                ui.stage.stageListenable,
+                ui.stage.textEditingListenable,
+              ]),
               builder: (context, child) {
                 final renderList = ui.stage.buildRenderList();
                 final canvas = ui.stage.project.canvas;
@@ -44,6 +47,12 @@ class StageContent extends StatelessWidget {
                         onScaleByWheel: ui.stage.scaleSelection,
                         onRotateByWheel: ui.stage.rotateSelection,
                         onViewportScalesChanged: ui.stage.updateViewportScales,
+                        textEditingListenable: ui.stage.textEditingListenable,
+                        textEditingIdResolver: () => ui.stage.textEditingNodeId,
+                        onTextEditRequest: ui.stage.beginTextEditing,
+                        onTextEditCommit: ui.stage.commitTextEditing,
+                        onTextEditCancel: ui.stage.endTextEditing,
+                        onTextScale: ui.stage.scaleTextFontSize,
                       ),
                     ),
                     if (ui.stage.flowMessages.isNotEmpty)

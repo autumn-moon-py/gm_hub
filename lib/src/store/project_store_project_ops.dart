@@ -214,6 +214,10 @@ extension ProjectStoreProjectOps on ProjectStore {
       _markLatestProjectJsonDirty();
       await _applyAudioStateToPlayer();
       _notifyStoreListeners();
+      final currentTrackId = _project.audioState.currentTrackId;
+      if (currentTrackId != null) {
+        ensureTrackBpms(trackIds: [currentTrackId]);
+      }
       return;
     }
     // 加载失败时沿用目录 fallback,保证后续导入资源可解析
@@ -254,6 +258,10 @@ extension ProjectStoreProjectOps on ProjectStore {
     _markLatestProjectJsonDirty();
     await _applyAudioStateToPlayer();
     _notifyStoreListeners();
+    final currentTrackId = _project.audioState.currentTrackId;
+    if (currentTrackId != null) {
+      ensureTrackBpms(trackIds: [currentTrackId]);
+    }
   }
 
   async_lib.Future<void> createNewProject({
@@ -452,6 +460,9 @@ extension ProjectStoreProjectOps on ProjectStore {
       if (audioPaths.isNotEmpty) {
         final tracks = await _buildTracksFromPaths(audioPaths);
         _appendAudioTracks(tracks);
+        if (tracks.isNotEmpty) {
+          ensureTrackBpms(trackIds: tracks.map((track) => track.id));
+        }
         changed = changed || tracks.isNotEmpty;
       }
       if (changed) {
@@ -474,6 +485,7 @@ extension ProjectStoreProjectOps on ProjectStore {
         files.map((file) => file.path).toList(growable: false),
       );
       _appendAudioTracks(tracks);
+      ensureTrackBpms(trackIds: tracks.map((track) => track.id));
       _onProjectChanged();
     });
   }
@@ -717,7 +729,7 @@ extension ProjectStoreProjectOps on ProjectStore {
   void addTextLayer() {
     final parentId = _resolveInsertParentId();
     final parentWorld = _resolveWorldTransform(parentId);
-    const defaultFontSize = 17.0;
+    const defaultFontSize = 34.0;
     final node = NodeModel(
       id: _nextId('text'),
       type: NodeType.text,
@@ -739,7 +751,7 @@ extension ProjectStoreProjectOps on ProjectStore {
             opacity: 1,
             transform: TransformModel.identity(),
             text: '新建文字',
-            fontSize: 17,
+            fontSize: 34,
             textColorValue: 0xFFFFFFFF,
           ),
         ),
@@ -757,6 +769,7 @@ extension ProjectStoreProjectOps on ProjectStore {
     );
     selectNode(node.id);
     _onProjectChanged();
+    beginTextEditing(node.id);
   }
 
   bool updateSelectedTextLayer({
@@ -790,6 +803,56 @@ extension ProjectStoreProjectOps on ProjectStore {
     _assetSizeCache.clear();
     _onProjectChanged();
     return true;
+  }
+
+  void beginTextEditing(String nodeId) {
+    if (nodeId.isEmpty || nodeId == 'root') {
+      return;
+    }
+    final node = _findNodeById(_project.root, nodeId);
+    if (node == null || !node.isText) {
+      return;
+    }
+    if (_selection != nodeId) {
+      selectNode(nodeId);
+    }
+    if (_textEditingNodeId == nodeId) {
+      return;
+    }
+    _textEditingNodeId = nodeId;
+    _textEditingNotifier.emit();
+  }
+
+  void endTextEditing() {
+    if (_textEditingNodeId == null) {
+      return;
+    }
+    _textEditingNodeId = null;
+    _textEditingNotifier.emit();
+  }
+
+  bool commitTextEditing(String nodeId, String text) {
+    final node = _findNodeById(_project.root, nodeId);
+    if (node == null || !node.isText) {
+      endTextEditing();
+      return false;
+    }
+    final nextText = text.trim();
+    var changed = false;
+    if (nextText.isNotEmpty && nextText != (node.text ?? '')) {
+      _pushLayerHistorySnapshot();
+      _project = _project.copyWith(
+        root: _mutateNode(
+          _project.root,
+          nodeId,
+          (item) => item.copyWith(text: nextText),
+        ),
+      );
+      _onProjectChanged();
+      changed = true;
+    }
+    endTextEditing();
+    return changed;
   }
 
   void deleteSelected() {

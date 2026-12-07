@@ -16,6 +16,7 @@ import 'package:path/path.dart' as p;
 import '../model/project_model.dart';
 import '../model/render_item.dart';
 import '../service/bridge/excalidraw/excalidraw_output_bridge.dart';
+import '../service/bpm_detector.dart';
 import '../service/coc/coc_panel_service.dart';
 import '../service/mouse/mouse_panel_service.dart';
 import '../service/bridge/mausritter/mausritter_dice_bridge_server.dart';
@@ -142,6 +143,8 @@ class ProjectStore extends ChangeNotifier {
   final List<_LayerHistorySnapshot> _layerUndoStack = <_LayerHistorySnapshot>[];
   bool _dragUndoTransactionActive = false;
   bool _dragUndoSnapshotCaptured = false;
+  String? _textEditingNodeId;
+  final _StoreNotifier _textEditingNotifier = _StoreNotifier();
 
   static const double _flowTopPadding = 8;
   static const double _flowLeftPadding = 10;
@@ -181,6 +184,8 @@ class ProjectStore extends ChangeNotifier {
   Listenable get globalLoadingListenable => _globalLoadingNotifier;
   Listenable get selectionListenable => _selectionNotifier;
   Listenable get stageListenable => _stageNotifier;
+  Listenable get textEditingListenable => _textEditingNotifier;
+  String? get textEditingNodeId => _textEditingNodeId;
   Listenable get layerTreeListenable => _layerTreeNotifier;
   Listenable get notesListenable => _notesNotifier;
   Listenable get audioListenable => _audioNotifier;
@@ -444,6 +449,7 @@ class ProjectStore extends ChangeNotifier {
     }
     _selectionNotifier.dispose();
     _stageNotifier.dispose();
+    _textEditingNotifier.dispose();
     _layerTreeNotifier.dispose();
     _notesNotifier.dispose();
     _audioNotifier.dispose();
@@ -542,23 +548,18 @@ class ProjectStore extends ChangeNotifier {
     final style = TextStyle(
       fontSize: fontSize,
       fontWeight: FontWeight.w700,
+      height: 1,
+      leadingDistribution: TextLeadingDistribution.even,
       color: Color(node.textColorValue ?? 0xFFFFFFFF),
-    );
-    final strutStyle = StrutStyle(
-      fontSize: fontSize,
-      fontWeight: FontWeight.w700,
-      forceStrutHeight: true,
     );
     final painter = TextPainter(
       text: TextSpan(text: value, style: style),
-      maxLines: 1,
-      strutStyle: strutStyle,
       textDirection: TextDirection.ltr,
     )..layout(maxWidth: double.infinity);
-    // Padding must match RenderItemContent: EdgeInsets.fromLTRB(4, 2, 4, 2)
+    // Padding must match RenderItemContent: EdgeInsets.fromLTRB(2, 1, 2, 1)
     return Size(
-      (painter.width + 8).clamp(20, 1300),
-      (painter.height + 4).clamp(20, 900),
+      (painter.width + 4).clamp(20, 1300),
+      (painter.height + 2).clamp(20, 900),
     );
   }
 }

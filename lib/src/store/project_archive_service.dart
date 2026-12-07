@@ -146,15 +146,14 @@ class ProjectArchiveService {
 
     // 资源(图片/音频)本身已是压缩格式,ZIP 再压收益极小,直接 store 避免空耗 CPU
     assetMap.forEach((name, bytes) {
-      archive.addFile(ArchiveFile(
-        name,
-        bytes.length,
-        bytes,
-      )..compress = false);
+      archive.addFile(
+        ArchiveFile(name, bytes.length, bytes)
+          ..compression = CompressionType.none,
+      );
     });
 
     final encoded = ZipEncoder().encode(archive);
-    if (encoded == null) {
+    if (encoded.isEmpty) {
       throw const FormatException('ZIP 编码失败');
     }
     return encoded;

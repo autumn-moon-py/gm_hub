@@ -729,20 +729,23 @@ class _TrackLibraryDialogBodyState extends State<_TrackLibraryDialogBody> {
         ),
         suffixIcon: _query.isEmpty
             ? null
-            : IconButton(
-                onPressed: _clearQuery,
-                tooltip: '清空',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(
-                  minWidth: 30,
-                  minHeight: 30,
-                ),
-                icon: const Icon(
-                  Icons.close_rounded,
-                  size: 17,
+            : Semantics(
+                container: true,
+                child: IconButton(
+                  onPressed: _clearQuery,
+                  tooltip: '清空',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 17,
                   color: Color(0xFF607D8B),
                 ),
               ),
+            ),
         suffixIconConstraints: const BoxConstraints(
           minWidth: 34,
           minHeight: 34,

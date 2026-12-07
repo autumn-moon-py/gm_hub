@@ -150,68 +150,68 @@ class TransformBar extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (node.type == NodeType.text)
-                IconButton(
+                _alignBtn(
                   tooltip: '编辑文字样式',
+                  icon: Icons.text_fields,
                   onPressed: () => _showTextEditDialog(context, node),
-                  icon: const Icon(Icons.text_fields, size: 18),
                 ),
-              IconButton(
+              _alignBtn(
                 tooltip: '放大',
+                icon: Icons.zoom_in,
                 onPressed: () => facade.scaleSelection(1.05),
-                icon: const Icon(Icons.zoom_in, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '缩小',
+                icon: Icons.zoom_out,
                 onPressed: () => facade.scaleSelection(0.95),
-                icon: const Icon(Icons.zoom_out, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '逆时针旋转',
+                icon: Icons.rotate_left,
                 onPressed: () => facade.rotateSelection(-0.08),
-                icon: const Icon(Icons.rotate_left, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '顺时针旋转',
+                icon: Icons.rotate_right,
                 onPressed: () => facade.rotateSelection(0.08),
-                icon: const Icon(Icons.rotate_right, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '重置旋转',
+                icon: Icons.sync,
                 onPressed: facade.resetSelectionRotation,
-                icon: const Icon(Icons.sync, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '水平居中到画布',
+                icon: Icons.format_align_center,
                 onPressed: facade.centerSelectionHorizontally,
-                icon: const Icon(Icons.format_align_center, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '垂直居中到画布',
+                icon: Icons.vertical_align_center,
                 onPressed: facade.centerSelectionVertically,
-                icon: const Icon(Icons.vertical_align_center, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '页面顶对齐',
+                icon: Icons.vertical_align_top,
                 onPressed: facade.alignSelectionToCanvasTop,
-                icon: const Icon(Icons.vertical_align_top, size: 18),
               ),
-              IconButton(
+              _alignBtn(
                 tooltip: '页面底对齐',
+                icon: Icons.vertical_align_bottom,
                 onPressed: facade.alignSelectionToCanvasBottom,
-                icon: const Icon(Icons.vertical_align_bottom, size: 18),
               ),
               if (node.type == NodeType.image)
-                IconButton(
+                _alignBtn(
                   tooltip: '重置图片到中心',
+                  icon: Icons.filter_center_focus,
                   onPressed: facade.resetSelectionImageTransform,
-                  icon: const Icon(Icons.filter_center_focus, size: 18),
                 ),
-              IconButton(
+              _alignBtn(
                 tooltip: '拉伸到输出尺寸',
+                icon: Icons.fit_screen,
                 onPressed: (node.type == NodeType.image || node.isGroup)
                     ? facade.stretchSelectionToOutputSize
                     : null,
-                icon: const Icon(Icons.fit_screen, size: 18),
               ),
             ],
           ),
@@ -224,6 +224,9 @@ class TransformBar extends StatelessWidget {
     BuildContext context,
     NodeModel node,
   ) async {
+    // 先收起悬浮提示，避免 Tooltip 的 OverlayPortal 被弹窗 BlockSemantics 遮住
+    // 后变成孤儿语义节点，触发 Windows AXTree 报错。
+    Tooltip.dismissAllToolTips();
     final textController = TextEditingController(text: node.text ?? node.name);
     var fontSize = (node.fontSize ?? 34).clamp(8.0, 256.0);
     var textColorValue = node.textColorValue ?? 0xFFFFFFFF;
@@ -260,8 +263,8 @@ class TransformBar extends StatelessWidget {
                     Text('字号 ${fontSize.toStringAsFixed(0)}'),
                     Slider(
                       min: 8,
-                      max: 128,
-                      divisions: 120,
+                      max: 256,
+                      divisions: 248,
                       value: fontSize,
                       onChanged: (value) => setState(() {
                         fontSize = value;
@@ -302,11 +305,17 @@ class TransformBar extends StatelessWidget {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(context, false),
+                  onPressed: () {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    Navigator.pop(context, false);
+                  },
                   child: const Text('取消'),
                 ),
                 FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
+                  onPressed: () {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    Navigator.pop(context, true);
+                  },
                   child: const Text('应用'),
                 ),
               ],
@@ -328,13 +337,18 @@ class TransformBar extends StatelessWidget {
   Widget _alignBtn({
     required String tooltip,
     required IconData icon,
-    required VoidCallback onPressed,
+    required VoidCallback? onPressed,
   }) {
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      icon: Icon(icon, size: 18),
-      visualDensity: VisualDensity.compact,
+    // 每个带 Tooltip 的按钮独立成语义节点，避免多个 traversalParentIdentifier
+    // 合并到同一节点后，Tooltip 的 OverlayPortal 变成孤儿节点。
+    return Semantics(
+      container: true,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        icon: Icon(icon, size: 18),
+        visualDensity: VisualDensity.compact,
+      ),
     );
   }
 }

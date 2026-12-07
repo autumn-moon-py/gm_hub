@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -210,6 +211,10 @@ class _NotesEditorState extends State<_NotesEditor>
   static const Duration _notesSyncDebounceDuration = Duration(
     milliseconds: 120,
   );
+  static const MethodChannel _imeDiagnosticsChannel = MethodChannel(
+    'gm_hub/ime_diagnostics',
+  );
+  static final RegExp _asciiLetterRunPattern = RegExp(r'[A-Za-z]{2,}');
 
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
@@ -217,10 +222,20 @@ class _NotesEditorState extends State<_NotesEditor>
   Timer? _notesSyncTimer;
   String _syncedText = '';
 
+  // 输入连接重建期间临时置为只读，保持焦点不离开输入框。
+  bool _rebuildingConnection = false;
+  // IME 失联观测状态。
+  bool _imeFailureReported = false;
+  bool _imeCheckInFlight = false;
+  String _imeBaselineText = '';
+  DateTime? _lastRebuildAt;
+  final List<String> _imeEvents = <String>[];
+
   @override
   void initState() {
     super.initState();
     _syncedText = widget.facade.notesText;
+    _imeBaselineText = _syncedText;
     _controller = TextEditingController(text: _syncedText);
     _focusNode = FocusNode(debugLabel: 'notes editor');
     _scrollController = ScrollController(
@@ -270,6 +285,7 @@ class _NotesEditorState extends State<_NotesEditor>
         ? nextText.length
         : savedSelection.extentOffset.clamp(0, nextText.length);
     _syncedText = nextText;
+    _imeBaselineText = nextText;
     _controller.value = TextEditingValue(
       text: nextText,
       selection: savedSelection == null
@@ -287,6 +303,7 @@ class _NotesEditorState extends State<_NotesEditor>
     if (state != AppLifecycleState.resumed) {
       return;
     }
+    _recordImeEvent('lifecycle=resumed');
     // Flutter 会先恢复 lifecycle、再恢复输入框焦点，因此延后一帧判断。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_focusNode.hasFocus) {
@@ -300,22 +317,33 @@ class _NotesEditorState extends State<_NotesEditor>
   }
 
   /// 窗口重新激活后重建输入连接，规避 Windows IME 未重新关联导致的只能输入英文。
+  ///
+  /// 通过 readOnly 翻转触发 EditableText 关闭并重新打开输入连接，
+  /// 焦点始终留在输入框上，避免 unfocus 导致 Windows 把输入法状态重置为英文。
   void _rebuildInputConnection() {
-    final selection = _controller.selection;
-    _focusNode.unfocus();
+    if (!mounted || _rebuildingConnection) {
+      return;
+    }
+    _recordImeEvent('重建输入连接(readOnly)');
+    _lastRebuildAt = DateTime.now();
+    setState(() => _rebuildingConnection = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _focusNode.hasFocus) {
+      if (!mounted) {
         return;
       }
-      _focusNode.requestFocus();
-      if (selection.isValid) {
-        final maxOffset = _controller.text.length;
-        _controller.selection = TextSelection(
-          baseOffset: selection.baseOffset.clamp(0, maxOffset),
-          extentOffset: selection.extentOffset.clamp(0, maxOffset),
-        );
-      }
+      setState(() => _rebuildingConnection = false);
     });
+  }
+
+  void _recordImeEvent(String label) {
+    final now = DateTime.now();
+    final timestamp = '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}:'
+        '${now.second.toString().padLeft(2, '0')}';
+    _imeEvents.add('$timestamp $label');
+    if (_imeEvents.length > 8) {
+      _imeEvents.removeAt(0);
+    }
   }
 
   @override
@@ -340,12 +368,131 @@ class _NotesEditorState extends State<_NotesEditor>
     }
   }
 
+  /// 观测 IME 失联：输入法处于中文模式，但字符未经组字直接以 ASCII 上屏。
+  void _maybeDetectImeFailure() {
+    final value = _controller.value;
+    final nextText = value.text;
+    final previousText = _imeBaselineText;
+    _imeBaselineText = nextText;
+
+    if (value.composing.isValid) {
+      // 组字流程正常，重置上报标记，等待下一次异常。
+      _imeFailureReported = false;
+      return;
+    }
+    if (_imeFailureReported || _imeCheckInFlight || !_focusNode.hasFocus) {
+      return;
+    }
+    final added = nextText.startsWith(previousText)
+        ? nextText.substring(previousText.length)
+        : nextText;
+    // 只关注连续 ASCII 字母直接落盘的情况。
+    if (!_asciiLetterRunPattern.hasMatch(added)) {
+      return;
+    }
+    _imeCheckInFlight = true;
+    unawaited(_checkNativeImeThenReport(added));
+  }
+
+  Future<void> _checkNativeImeThenReport(String added) async {
+    Map<Object?, Object?>? status;
+    try {
+      final dynamic raw =
+          await _imeDiagnosticsChannel.invokeMethod<dynamic>('status');
+      status = raw is Map ? Map<Object?, Object?>.from(raw) : null;
+    } on PlatformException {
+      status = null;
+    } on MissingPluginException {
+      status = null;
+    } finally {
+      _imeCheckInFlight = false;
+    }
+    if (!mounted || status == null) {
+      return;
+    }
+    final hasContext = status['hasContext'] == true;
+    final nativeMode = status['nativeMode'] == true;
+    final lastRebuild = _lastRebuildAt;
+    final recentlyRebuilt =
+        lastRebuild != null &&
+        DateTime.now().difference(lastRebuild) < const Duration(seconds: 60);
+    // 中文模式却没有组字，或刚重建过连接且当前只拿到 ASCII，都判定为失联。
+    if (!hasContext || !(nativeMode || recentlyRebuilt)) {
+      return;
+    }
+    if (!_focusNode.hasFocus || _controller.value.composing.isValid) {
+      return;
+    }
+    _imeFailureReported = true;
+    _recordImeEvent('检测到 IME 失联');
+    await _reportImeFailure(added, status);
+  }
+
+  Future<void> _reportImeFailure(
+    String added,
+    Map<Object?, Object?> status,
+  ) async {
+    final evidence = _buildImeEvidence(added, status);
+    try {
+      await Clipboard.setData(ClipboardData(text: evidence));
+    } on PlatformException {
+      // 剪贴板写入失败时不阻断弹窗。
+    }
+    if (!mounted) {
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('检测到中文输入法异常'),
+        content: SingleChildScrollView(
+          child: Text(
+            '输入法处于中文模式，但字符未经组字直接以英文上屏。\n'
+            '诊断证据已复制到剪贴板，可直接粘贴反馈。\n\n$evidence',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _buildImeEvidence(String added, Map<Object?, Object?> status) {
+    final buffer = StringBuffer()
+      ..writeln('[GM Hub IME 诊断]')
+      ..writeln('时间: ${DateTime.now().toIso8601String()}')
+      ..writeln(
+        '系统: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
+      )
+      ..writeln('Dart: ${Platform.version}')
+      ..writeln('生命周期: ${WidgetsBinding.instance.lifecycleState}')
+      ..writeln('备注区焦点: ${_focusNode.hasFocus}')
+      ..writeln('composing: ${_controller.value.composing}')
+      ..writeln('新增文本: ${added.replaceAll('\n', r'\n')}')
+      ..writeln('输入框长度: ${_controller.text.length}')
+      ..writeln(
+        '原生 IME: hasContext=${status['hasContext']} open=${status['open']} '
+        'nativeMode=${status['nativeMode']} hkl=${status['hkl']} '
+        'conversion=${status['conversion']} sentence=${status['sentence']}',
+      )
+      ..writeln('最近事件:');
+    for (final event in _imeEvents) {
+      buffer.writeln('  - $event');
+    }
+    return buffer.toString();
+  }
+
   void _handleTextChanged() {
     final nextText = _controller.text;
     if (nextText == _syncedText) {
       return;
     }
     _syncedText = nextText;
+    _maybeDetectImeFailure();
     _notesSyncTimer?.cancel();
     _notesSyncTimer = Timer(_notesSyncDebounceDuration, () {
       _notesSyncTimer = null;
@@ -404,6 +551,7 @@ class _NotesEditorState extends State<_NotesEditor>
                 controller: _controller,
                 focusNode: _focusNode,
                 scrollController: _scrollController,
+                readOnly: _rebuildingConnection,
                 keyboardType: TextInputType.multiline,
                 textInputAction: TextInputAction.newline,
                 expands: true,
@@ -427,8 +575,10 @@ class _NotesEditorState extends State<_NotesEditor>
             Positioned(
               right: _expandButtonRightInset,
               bottom: _expandButtonBottomInset,
-              child: Tooltip(
-                message: '全屏编辑',
+              child: Semantics(
+                container: true,
+                child: Tooltip(
+                  message: '全屏编辑',
                 child: Material(
                   color: const Color(0xFFF1F4F6),
                   borderRadius: BorderRadius.circular(10),
@@ -447,6 +597,7 @@ class _NotesEditorState extends State<_NotesEditor>
                 ),
               ),
             ),
+          ),
         ],
       ),
     );

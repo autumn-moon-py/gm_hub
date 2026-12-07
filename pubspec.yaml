@@ -1,7 +1,7 @@
 name: gm_hub
 description: "A new Flutter project."
 publish_to: 'none'
-version: 1.0.2+1
+version: 1.0.2+2
 environment:
   sdk: ^3.11.4
 
@@ -14,10 +14,11 @@ dependencies:
   file_selector: ^1.0.3
   desktop_drop: ^0.5.0
   get: ^4.7.2
-  image: ^4.2.0
+  image: 4.10.0
   audioplayers: ^6.0.0
+  audio_decoder: ^0.8.1
   path: ^1.9.1
-  archive: ^3.6.1
+  archive: ^4.0.9
   crypto: ^3.0.6
   appflowy_editor: ^6.2.0
   appflowy_editor_plugins:

@@ -294,11 +294,22 @@ class AudioTrackModel {
   final String asset;
   final List<String> tags;
 
+  /// 自动分析得到的曲目 BPM，用于计算循环交叉淡化时长。
+  /// 旧项目或缺省文件为 null，加载后会按需自动识别。
+  final double? bpm;
+
+  /// 自动裁剪首尾静音后的循环区间（毫秒），null 表示尚未分析。
+  final int? loopStartMs;
+  final int? loopEndMs;
+
   const AudioTrackModel({
     required this.id,
     required this.name,
     required this.asset,
     this.tags = const [],
+    this.bpm,
+    this.loopStartMs,
+    this.loopEndMs,
   });
 
   static List<String> _normalizeTags(Iterable<String> rawTags) {
@@ -326,6 +337,9 @@ class AudioTrackModel {
       tags: rawTags is List
           ? _normalizeTags(rawTags.map((item) => item.toString()))
           : const [],
+      bpm: _readJsonNullableDouble(json['bpm']),
+      loopStartMs: _readJsonNullableInt(json['loopStartMs']),
+      loopEndMs: _readJsonNullableInt(json['loopEndMs']),
     );
   }
 
@@ -334,12 +348,18 @@ class AudioTrackModel {
     String? name,
     String? asset,
     List<String>? tags,
+    double? bpm,
+    int? loopStartMs,
+    int? loopEndMs,
   }) {
     return AudioTrackModel(
       id: id ?? this.id,
       name: name ?? this.name,
       asset: asset ?? this.asset,
       tags: tags == null ? this.tags : _normalizeTags(tags),
+      bpm: bpm ?? this.bpm,
+      loopStartMs: loopStartMs ?? this.loopStartMs,
+      loopEndMs: loopEndMs ?? this.loopEndMs,
     );
   }
 
@@ -349,6 +369,9 @@ class AudioTrackModel {
       'name': name,
       'asset': asset,
       if (tags.isNotEmpty) 'tags': tags,
+      if (bpm != null && bpm! > 0) 'bpm': bpm,
+      if (loopStartMs != null) 'loopStartMs': loopStartMs,
+      if (loopEndMs != null) 'loopEndMs': loopEndMs,
     };
   }
 }
@@ -361,18 +384,23 @@ class AudioStateModel {
   final double volume;
   final bool isPlaying;
 
+  /// 是否启用周期性安静间歇（每 45 分钟淡出静默一段时间）。
+  final bool restEnabled;
+
   const AudioStateModel({
     required this.currentTrackId,
     required this.loop,
     required this.volume,
     required this.isPlaying,
+    this.restEnabled = true,
   });
 
   const AudioStateModel.initial()
       : currentTrackId = null,
         loop = true,
         volume = 0.3,
-        isPlaying = false;
+        isPlaying = false,
+        restEnabled = true;
 
   factory AudioStateModel.fromJson(Map<String, dynamic> json) {
     return AudioStateModel(
@@ -380,6 +408,7 @@ class AudioStateModel {
       loop: (json['loop'] as bool?) ?? true,
       volume: _readJsonDouble(json['volume'], fallback: 0.3),
       isPlaying: (json['isPlaying'] as bool?) ?? false,
+      restEnabled: (json['restEnabled'] as bool?) ?? true,
     );
   }
 
@@ -388,6 +417,7 @@ class AudioStateModel {
     bool? loop,
     double? volume,
     bool? isPlaying,
+    bool? restEnabled,
   }) {
     return AudioStateModel(
       currentTrackId: identical(currentTrackId, _unsetTrackId)
@@ -396,6 +426,7 @@ class AudioStateModel {
       loop: loop ?? this.loop,
       volume: volume ?? this.volume,
       isPlaying: isPlaying ?? this.isPlaying,
+      restEnabled: restEnabled ?? this.restEnabled,
     );
   }
 
@@ -405,6 +436,7 @@ class AudioStateModel {
       'loop': loop,
       'volume': volume,
       'isPlaying': isPlaying,
+      'restEnabled': restEnabled,
     };
   }
 }

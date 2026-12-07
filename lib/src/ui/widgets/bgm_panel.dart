@@ -196,11 +196,14 @@ class BgmPanel extends StatelessWidget {
   }
 
   Widget _buildFloatingWindowButton() {
-    return IconButton.outlined(
-      onPressed: () => Get.find<ProjectController>().openMusicWindow(),
-      tooltip: '弹出为悬浮窗',
-      visualDensity: VisualDensity.compact,
-      icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 18),
+    return Semantics(
+      container: true,
+      child: IconButton.outlined(
+        onPressed: () => Get.find<ProjectController>().openMusicWindow(),
+        tooltip: '弹出为悬浮窗',
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 18),
+      ),
     );
   }
 
@@ -210,22 +213,42 @@ class BgmPanel extends StatelessWidget {
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        IconButton(
-          onPressed: facade.playPause,
-          tooltip: '播放/暂停',
-          icon: Icon(audio.isPlaying ? Icons.pause : Icons.play_arrow),
+        Semantics(
+          container: true,
+          child: IconButton(
+            onPressed: facade.playPause,
+            tooltip: '播放/暂停',
+            icon: Icon(audio.isPlaying ? Icons.pause : Icons.play_arrow),
+          ),
         ),
-        IconButton(
-          onPressed: facade.stop,
-          tooltip: '停止',
-          icon: const Icon(Icons.stop),
+        Semantics(
+          container: true,
+          child: IconButton(
+            onPressed: facade.stop,
+            tooltip: '停止',
+            icon: const Icon(Icons.stop),
+          ),
         ),
-        IconButton(
-          onPressed: facade.toggleLoop,
-          tooltip: audio.loop ? '关闭循环' : '开启循环',
-          icon: Icon(
-            audio.loop ? Icons.repeat_one : Icons.repeat,
-            color: audio.loop ? const Color(0xFF1565C0) : null,
+        Semantics(
+          container: true,
+          child: IconButton(
+            onPressed: facade.toggleLoop,
+            tooltip: audio.loop ? '关闭循环' : '开启循环',
+            icon: Icon(
+              audio.loop ? Icons.repeat_one : Icons.repeat,
+              color: audio.loop ? const Color(0xFF1565C0) : null,
+            ),
+          ),
+        ),
+        Semantics(
+          container: true,
+          child: IconButton(
+            onPressed: facade.toggleRest,
+            tooltip: audio.restEnabled ? '关闭安静间歇（每 45 分钟）' : '开启安静间歇（每 45 分钟）',
+            icon: Icon(
+              audio.restEnabled ? Icons.bedtime : Icons.bedtime_outlined,
+              color: audio.restEnabled ? const Color(0xFF1565C0) : null,
+            ),
           ),
         ),
         Material(

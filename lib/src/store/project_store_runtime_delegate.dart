@@ -2,6 +2,7 @@ part of 'project_store.dart';
 
 class _ProjectRuntimeDelegate {
   _ProjectRuntimeDelegate(this._store) : _audioPlayer = AudioPlayer() {
+    _activeAudioPlayer = _audioPlayer;
     _qqBridge = QQGroupBridge(
       onDiceMessage: _handleQqDiceMessage,
       onStatusChanged: _handleQqStatusChanged,
@@ -12,13 +13,53 @@ class _ProjectRuntimeDelegate {
 
   final ProjectStore _store;
   final AudioPlayer _audioPlayer;
+  final AudioPlayer _standbyAudioPlayer = AudioPlayer();
   final AudioPlayer _diceAudioPlayer = AudioPlayer();
 
+  /// 当前出声的播放器；循环交叉淡化时与 [_standbyAudioPlayer] 轮换。
+  late AudioPlayer _activeAudioPlayer;
+
   async_lib.StreamSubscription<PlayerState>? _playerStateSubscription;
+  async_lib.StreamSubscription<PlayerState>? _standbyStateSubscription;
+  async_lib.Timer? _loopWatchTimer;
+  bool _loopTickRunning = false;
+  bool _crossfadeActive = false;
+  DateTime? _crossfadeStartedAt;
+  double _crossfadeDurationSeconds = 0;
+  String? _standbyLoadedTrackId;
+  bool _standbyPreparing = false;
+  Duration? _knownTrackDuration;
+  int _loopStartMs = 0;
+  int _loopEndMs = 0;
+  bool _activeTrackCompleted = false;
+  bool _bpmAnalysisRunning = false;
+  final Set<String> _pendingBpmTrackIds = <String>{};
+
+  static const Duration _restCheckInterval = Duration(seconds: 30);
+  static const Duration _restInterval = Duration(minutes: 45);
+  static const Duration _restFadeOutDuration = Duration(seconds: 8);
+  static const Duration _restSilenceDuration = Duration(seconds: 25);
+  static const Duration _restFadeInDuration = Duration(seconds: 8);
+  static const double _duckTargetGain = 0.5;
+
+  /// 事件压低与安静间歇叠加后的 BGM 增益。
+  double _duckGain = 1.0;
+  int _duckVersion = 0;
+  double _restGain = 1.0;
+  int _restVersion = 0;
+  async_lib.Timer? _restWatchTimer;
+  Duration _playedSinceRest = Duration.zero;
+
+  double get _bgmGain => (_duckGain * _restGain).clamp(0.0, 1.0).toDouble();
   String? _audioError;
   String? _loadedTrackId;
   int _audioTransitionVersion = 0;
   bool _isSwitchingTrackWithFade = false;
+
+  AudioPlayer get _inactiveAudioPlayer =>
+      identical(_activeAudioPlayer, _audioPlayer)
+          ? _standbyAudioPlayer
+          : _audioPlayer;
   final List<_FlowMessageState> _flowMessages = <_FlowMessageState>[];
   final math.Random _random = math.Random();
   async_lib.Timer? _flowTicker;
@@ -48,6 +89,9 @@ class _ProjectRuntimeDelegate {
   bool _qqShowEnabled = false;
   QQGroupBridgeStatus _qqBridgeStatus = QQGroupBridgeStatus.disconnected;
 
+  /// 本地骰子结果回调，用于同步到房间公开 roll feed
+  void Function(String text)? localDiceReporter;
+
   String? get audioError => _audioError;
   CocPanelService get cocPanel => _cocPanelService;
   MousePanelService get mousePanel => _mousePanelService;
@@ -72,34 +116,63 @@ class _ProjectRuntimeDelegate {
 
   void bindAudioPlayer() {
     _playerStateSubscription?.cancel();
-    _playerStateSubscription = _audioPlayer.onPlayerStateChanged.listen((
-      state,
-    ) {
-      if (_isSwitchingTrackWithFade) {
-        return;
-      }
-      final playing = state == PlayerState.playing;
-      if (_store._project.audioState.isPlaying == playing) {
-        return;
-      }
-      _store._project = _store._project.copyWith(
-        audioState: _store._project.audioState.copyWith(isPlaying: playing),
-      );
-      _store._notifyStoreListeners(
-        notifyController: false,
-        notifyStage: false,
-        notifyLayerTree: false,
-        notifyAudio: true,
-        notifyDice: false,
-        notifyTransform: false,
-      );
-    });
+    _standbyStateSubscription?.cancel();
+    _playerStateSubscription = _audioPlayer.onPlayerStateChanged.listen(
+      (state) => _handlePlayerStateChange(_audioPlayer, state),
+    );
+    _standbyStateSubscription = _standbyAudioPlayer.onPlayerStateChanged.listen(
+      (state) => _handlePlayerStateChange(_standbyAudioPlayer, state),
+    );
+  }
+
+  void _handlePlayerStateChange(AudioPlayer player, PlayerState state) {
+    // 只响应当前出声的播放器，备用播放器的事件一律忽略。
+    if (!identical(player, _activeAudioPlayer)) {
+      return;
+    }
+    if (_isSwitchingTrackWithFade || _crossfadeActive) {
+      return;
+    }
+    if (state == PlayerState.completed && _store._project.audioState.loop) {
+      // 交叉淡化没来得及触发时的兜底：从头继续循环。
+      unawaited(_restartActivePlayerForLoop());
+      return;
+    }
+    if (state == PlayerState.completed) {
+      _activeTrackCompleted = true;
+    } else if (state == PlayerState.playing) {
+      _activeTrackCompleted = false;
+    }
+    final playing = state == PlayerState.playing;
+    if (_store._project.audioState.isPlaying == playing) {
+      return;
+    }
+    if (!playing) {
+      _stopRestWatch();
+      _resetBgmGains();
+    }
+    _store._project = _store._project.copyWith(
+      audioState: _store._project.audioState.copyWith(isPlaying: playing),
+    );
+    _store._notifyStoreListeners(
+      notifyController: false,
+      notifyStage: false,
+      notifyLayerTree: false,
+      notifyAudio: true,
+      notifyDice: false,
+      notifyTransform: false,
+    );
   }
 
   void dispose() {
     _flowTicker?.cancel();
+    _stopLoopWatcher();
+    _stopRestWatch();
+    _resetBgmGains();
     _playerStateSubscription?.cancel();
+    _standbyStateSubscription?.cancel();
     _audioPlayer.dispose();
+    _standbyAudioPlayer.dispose();
     _diceAudioPlayer.dispose();
     _qqBridge.dispose();
     unawaited(_mausritterDiceBridge.stop());
@@ -117,8 +190,19 @@ class _ProjectRuntimeDelegate {
 
   Future<void> stopAudioSession() async {
     _beginAudioTransition();
+    _stopLoopWatcher();
+    _stopRestWatch();
+    _resetBgmGains();
+    _playedSinceRest = Duration.zero;
+    _crossfadeActive = false;
+    _crossfadeStartedAt = null;
     await _audioPlayer.stop();
+    await _standbyAudioPlayer.stop();
     _loadedTrackId = null;
+    _standbyLoadedTrackId = null;
+    _knownTrackDuration = null;
+    _loopStartMs = 0;
+    _loopEndMs = 0;
     _isSwitchingTrackWithFade = false;
   }
 
@@ -188,6 +272,7 @@ class _ProjectRuntimeDelegate {
     if (!_qqShowEnabled) {
       return;
     }
+    _duckBgm();
     _qqMessages.add(QQMessageItem(text: text, receivedAt: DateTime.now()));
     if (_qqMessages.length > 100) {
       _qqMessages.removeRange(0, _qqMessages.length - 100);
@@ -372,8 +457,13 @@ class _ProjectRuntimeDelegate {
 
   void _pushDiceResult({required String summary, required String detailed}) {
     final flowText = _darkDiceEnabled ? '黑暗的角落里，传来命运转动的声音' : summary;
+    _duckBgm();
     async_lib.unawaited(_playDiceSound());
     pushFlowMessage(flowText, color: const Color(0xFFFFF59D));
+    // 暗骰不能把结果泄露到公开 feed
+    if (!_darkDiceEnabled) {
+      localDiceReporter?.call(summary);
+    }
   }
 
   async_lib.Future<void> _playDiceSound() async {
@@ -436,8 +526,14 @@ class _ProjectRuntimeDelegate {
       }
       final nextTracks = _store._project.tracks
           .map(
-            (item) =>
-                item.id == trackId ? item.copyWith(asset: nextPath) : item,
+            (item) => item.id == trackId
+                ? AudioTrackModel(
+                    id: item.id,
+                    name: item.name,
+                    asset: nextPath,
+                    tags: item.tags,
+                  )
+                : item,
           )
           .toList();
       _store._project = _store._project.copyWith(tracks: nextTracks);
@@ -452,6 +548,7 @@ class _ProjectRuntimeDelegate {
       }
 
       _store._onProjectChanged(invalidateAssetExists: true);
+      ensureTrackBpms(trackIds: [trackId]);
       return true;
     });
   }
@@ -568,10 +665,13 @@ class _ProjectRuntimeDelegate {
   }
 
   async_lib.Future<void> applyAudioStateToPlayer() async {
-    await _audioPlayer.setVolume(_store._project.audioState.volume);
-    await _audioPlayer.setReleaseMode(
-      _store._project.audioState.loop ? ReleaseMode.loop : ReleaseMode.stop,
-    );
+    // 循环由双播放器交叉淡化接管，原生层始终不启用 ReleaseMode.loop。
+    await _audioPlayer.setReleaseMode(ReleaseMode.stop);
+    await _standbyAudioPlayer.setReleaseMode(ReleaseMode.stop);
+    final volume =
+        _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
+        _bgmGain;
+    await _activeAudioPlayer.setVolume(volume);
   }
 
   void clearAudioError() {
@@ -809,7 +909,495 @@ class _ProjectRuntimeDelegate {
     return _audioTransitionVersion == version;
   }
 
+  void _startLoopWatcher() {
+    _loopWatchTimer?.cancel();
+    _loopWatchTimer = null;
+    if (!_store._project.audioState.loop ||
+        !_store._project.audioState.isPlaying) {
+      return;
+    }
+    _loopWatchTimer = async_lib.Timer.periodic(
+      const Duration(milliseconds: 40),
+      (_) => async_lib.unawaited(_loopWatchTick()),
+    );
+  }
+
+  void _stopLoopWatcher() {
+    _loopWatchTimer?.cancel();
+    _loopWatchTimer = null;
+  }
+
+  Future<void> _applyBgmGainNow() async {
+    if (!_store._project.audioState.isPlaying) {
+      return;
+    }
+    // 交叉淡化与切歌淡入淡出由各自的曲线接管音量，避免互相覆盖。
+    if (_crossfadeActive || _isSwitchingTrackWithFade) {
+      return;
+    }
+    final volume =
+        _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
+        _bgmGain;
+    await _activeAudioPlayer.setVolume(volume);
+  }
+
+  Future<bool> _rampBgmGain({
+    required double from,
+    required double to,
+    required Duration duration,
+    required int stepMilliseconds,
+    required int version,
+    required int Function() currentVersion,
+    required bool Function() isCancelled,
+    required void Function(double) setGain,
+  }) async {
+    final steps = math.max(1, duration.inMilliseconds ~/ stepMilliseconds);
+    for (var step = 1; step <= steps; step++) {
+      if (version != currentVersion() || isCancelled()) {
+        return false;
+      }
+      setGain(from + (to - from) * step / steps);
+      await _applyBgmGainNow();
+    }
+    return true;
+  }
+
+  /// 掷骰或收到消息时短暂压低 BGM，突出桌面语音。
+  void _duckBgm() {
+    if (!_store._project.audioState.isPlaying) {
+      return;
+    }
+    _duckVersion++;
+    unawaited(_runDuck(_duckVersion));
+  }
+
+  async_lib.Future<void> _runDuck(int version) async {
+    bool cancelled() =>
+        version != _duckVersion || !_store._project.audioState.isPlaying;
+    final fadedDown = await _rampBgmGain(
+      from: _duckGain,
+      to: _duckTargetGain,
+      duration: const Duration(milliseconds: 150),
+      stepMilliseconds: 30,
+      version: version,
+      currentVersion: () => _duckVersion,
+      isCancelled: cancelled,
+      setGain: (value) => _duckGain = value,
+    );
+    if (!fadedDown) {
+      return;
+    }
+    await async_lib.Future<void>.delayed(const Duration(seconds: 2));
+    if (cancelled()) {
+      return;
+    }
+    await _rampBgmGain(
+      from: _duckGain,
+      to: 1.0,
+      duration: const Duration(milliseconds: 600),
+      stepMilliseconds: 40,
+      version: version,
+      currentVersion: () => _duckVersion,
+      isCancelled: cancelled,
+      setGain: (value) => _duckGain = value,
+    );
+    if (version == _duckVersion) {
+      _duckGain = 1.0;
+    }
+  }
+
+  void _startRestWatch() {
+    _restWatchTimer?.cancel();
+    _restWatchTimer = async_lib.Timer.periodic(_restCheckInterval, (_) {
+      final state = _store._project.audioState;
+      if (!state.isPlaying || !state.restEnabled) {
+        return;
+      }
+      _playedSinceRest += _restCheckInterval;
+      if (_playedSinceRest >= _restInterval) {
+        _playedSinceRest = Duration.zero;
+        _beginRest();
+      }
+    });
+  }
+
+  void _stopRestWatch() {
+    _restWatchTimer?.cancel();
+    _restWatchTimer = null;
+  }
+
+  void _beginRest() {
+    final state = _store._project.audioState;
+    if (!state.isPlaying || !state.restEnabled || _restGain < 0.01) {
+      return;
+    }
+    _restVersion++;
+    unawaited(_runRest(_restVersion));
+  }
+
+  async_lib.Future<void> _runRest(int version) async {
+    bool cancelled() =>
+        version != _restVersion || !_store._project.audioState.isPlaying;
+    final fadedOut = await _rampBgmGain(
+      from: _restGain,
+      to: 0.0,
+      duration: _restFadeOutDuration,
+      stepMilliseconds: 200,
+      version: version,
+      currentVersion: () => _restVersion,
+      isCancelled: cancelled,
+      setGain: (value) => _restGain = value,
+    );
+    if (!fadedOut) {
+      return;
+    }
+    await async_lib.Future<void>.delayed(_restSilenceDuration);
+    if (cancelled()) {
+      return;
+    }
+    await _rampBgmGain(
+      from: _restGain,
+      to: 1.0,
+      duration: _restFadeInDuration,
+      stepMilliseconds: 200,
+      version: version,
+      currentVersion: () => _restVersion,
+      isCancelled: cancelled,
+      setGain: (value) => _restGain = value,
+    );
+    if (version == _restVersion) {
+      _restGain = 1.0;
+    }
+  }
+
+  void _cancelRest() {
+    _restVersion++;
+    if ((_restGain - 1.0).abs() < 0.001) {
+      return;
+    }
+    _restGain = 1.0;
+    unawaited(_applyBgmGainNow());
+  }
+
+  /// 暂停/停止时立即恢复原始增益，避免下次播放从压低音量开始。
+  void _resetBgmGains() {
+    _duckVersion++;
+    _restVersion++;
+    _duckGain = 1.0;
+    _restGain = 1.0;
+  }
+
+  void toggleRest() {
+    async_lib.unawaited(_toggleRest());
+  }
+
+  async_lib.Future<void> _toggleRest() async {
+    final next = !_store._project.audioState.restEnabled;
+    _store._project = _store._project.copyWith(
+      audioState: _store._project.audioState.copyWith(restEnabled: next),
+    );
+    if (!next) {
+      _cancelRest();
+    }
+    _store._onProjectChanged();
+  }
+
+  async_lib.Future<void> _loopWatchTick() async {
+    if (_loopTickRunning) {
+      return;
+    }
+    if (!_store._project.audioState.isPlaying) {
+      _stopLoopWatcher();
+      return;
+    }
+    final version = _audioTransitionVersion;
+    _loopTickRunning = true;
+    try {
+      if (_crossfadeActive) {
+        await _advanceLoopCrossfade(version);
+        return;
+      }
+      if (!_store._project.audioState.loop) {
+        return;
+      }
+
+      Duration? position;
+      try {
+        position = await _activeAudioPlayer.getCurrentPosition();
+      } catch (_) {
+        return;
+      }
+      var duration = _knownTrackDuration;
+      if (duration == null || duration <= Duration.zero) {
+        try {
+          duration = await _activeAudioPlayer.getDuration();
+        } catch (_) {
+          duration = null;
+        }
+        if (duration != null && duration > Duration.zero) {
+          _knownTrackDuration = duration;
+        }
+      }
+      if (!_isAudioTransitionCurrent(version)) {
+        return;
+      }
+      if (position == null || duration == null || duration <= Duration.zero) {
+        return;
+      }
+
+      final effectiveEndMs = math.min(
+        _loopEndMs > 0 ? _loopEndMs : duration.inMilliseconds,
+        duration.inMilliseconds,
+      );
+      // 等待起播/循环起点的 seek 完成，避免在错误位置触发接缝。
+      if (position.inMilliseconds < _loopStartMs) {
+        return;
+      }
+      final remainingSeconds =
+          (effectiveEndMs - position.inMilliseconds) / 1000.0;
+      final loopLengthMs = math.max(1, effectiveEndMs - _loopStartMs);
+      final fadeSeconds = _currentLoopFadeSeconds(
+        Duration(milliseconds: loopLengthMs),
+      );
+      if (remainingSeconds > fadeSeconds + 0.1) {
+        return;
+      }
+
+      final trackId = _loadedTrackId;
+      if (trackId == null) {
+        return;
+      }
+      if (_standbyLoadedTrackId != trackId) {
+        // 备用播放器尚未就绪时补一次预加载，本轮不淡化，交给完成回调兜底续播。
+        final track = _store._findTrackById(trackId);
+        final absPath = track == null
+            ? null
+            : _store._resolveAssetAbsolutePath(track.asset);
+        if (absPath != null) {
+          unawaited(_prepareStandbyTrack(trackId, absPath));
+        }
+        return;
+      }
+      await _beginLoopCrossfade(math.max(0.2, remainingSeconds), version);
+    } finally {
+      _loopTickRunning = false;
+    }
+  }
+
+  double _currentLoopFadeSeconds(Duration loopDuration) {
+    final trackId = _loadedTrackId ?? _store._project.audioState.currentTrackId;
+    final track = trackId == null ? null : _store._findTrackById(trackId);
+    final bpm = track?.bpm;
+    // 4 拍对应的秒数；识别不到 BPM 时回退到 2.4 秒。
+    var fadeSeconds = (bpm != null && bpm > 0) ? 240.0 / bpm : 2.4;
+    fadeSeconds = fadeSeconds.clamp(0.8, 6.0).toDouble();
+    final maxFadeSeconds = loopDuration.inMilliseconds / 1000.0 * 0.4;
+    if (maxFadeSeconds > 0.2 && fadeSeconds > maxFadeSeconds) {
+      fadeSeconds = maxFadeSeconds;
+    }
+    return fadeSeconds;
+  }
+
+  async_lib.Future<void> _prepareStandbyTrack(
+    String trackId,
+    String absPath,
+  ) async {
+    if (_standbyPreparing || _crossfadeActive) {
+      return;
+    }
+    if (_standbyLoadedTrackId == trackId) {
+      return;
+    }
+    _standbyPreparing = true;
+    try {
+      final standby = _inactiveAudioPlayer;
+      await standby.setReleaseMode(ReleaseMode.stop);
+      await standby.setVolume(0);
+      await standby.setSource(DeviceFileSource(absPath));
+      if (_loadedTrackId == trackId) {
+        _standbyLoadedTrackId = trackId;
+      }
+    } catch (e, st) {
+      debugPrint('备用播放器预加载失败: $e\n$st');
+      _standbyLoadedTrackId = null;
+    } finally {
+      _standbyPreparing = false;
+    }
+  }
+
+  async_lib.Future<void> _beginLoopCrossfade(
+    double remainingSeconds,
+    int version,
+  ) async {
+    _crossfadeActive = true;
+    _crossfadeStartedAt = null;
+    try {
+      final standby = _inactiveAudioPlayer;
+      await standby.setVolume(0);
+      await standby.seek(Duration(milliseconds: _loopStartMs));
+      await standby.resume();
+    } catch (e, st) {
+      debugPrint('循环交叉淡化启动失败: $e\n$st');
+      _crossfadeActive = false;
+      return;
+    }
+    if (!_isAudioTransitionCurrent(version) ||
+        !_store._project.audioState.isPlaying) {
+      _crossfadeActive = false;
+      try {
+        await _inactiveAudioPlayer.pause();
+        await _inactiveAudioPlayer.setVolume(0);
+      } catch (_) {}
+      return;
+    }
+    _crossfadeStartedAt = DateTime.now();
+    _crossfadeDurationSeconds = remainingSeconds.clamp(0.2, 10.0).toDouble();
+  }
+
+  async_lib.Future<void> _advanceLoopCrossfade(int version) async {
+    final startedAt = _crossfadeStartedAt;
+    if (startedAt == null) {
+      return;
+    }
+    final elapsedSeconds =
+        DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
+    final totalSeconds =
+        _crossfadeDurationSeconds <= 0 ? 1.0 : _crossfadeDurationSeconds;
+    final progress = (elapsedSeconds / totalSeconds).clamp(0.0, 1.0);
+    final masterVolume =
+        _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
+        _bgmGain;
+    // 等功率曲线：两条曲线平方和为 1，接缝处不会出现音量凹陷。
+    final fadeOutVolume = masterVolume * math.cos(progress * math.pi / 2);
+    final fadeInVolume = masterVolume * math.sin(progress * math.pi / 2);
+    try {
+      await _activeAudioPlayer.setVolume(fadeOutVolume);
+      await _inactiveAudioPlayer.setVolume(fadeInVolume);
+    } catch (_) {
+      return;
+    }
+    if (!_isAudioTransitionCurrent(version) || progress < 1.0) {
+      if (!_isAudioTransitionCurrent(version)) {
+        _crossfadeActive = false;
+        _crossfadeStartedAt = null;
+      }
+      return;
+    }
+
+    try {
+      await _activeAudioPlayer.stop();
+    } catch (_) {}
+    if (!_isAudioTransitionCurrent(version)) {
+      _crossfadeActive = false;
+      _crossfadeStartedAt = null;
+      return;
+    }
+    // 备用播放器已在循环开头播满音量，直接交换主备。
+    _activeAudioPlayer = _inactiveAudioPlayer;
+    _standbyLoadedTrackId = _loadedTrackId;
+    _knownTrackDuration = null;
+    _crossfadeActive = false;
+    _crossfadeStartedAt = null;
+    await _activeAudioPlayer.setVolume(masterVolume);
+  }
+
+  async_lib.Future<void> _restartActivePlayerForLoop() async {
+    if (!_store._project.audioState.loop) {
+      return;
+    }
+    try {
+      await _activeAudioPlayer.seek(Duration(milliseconds: _loopStartMs));
+      await _activeAudioPlayer.setVolume(
+        _store._project.audioState.volume * _bgmGain,
+      );
+      await _activeAudioPlayer.resume();
+      _activeTrackCompleted = false;
+      _startLoopWatcher();
+    } catch (e, st) {
+      debugPrint('循环续播失败: $e\n$st');
+    }
+  }
+
+  /// 自动识别 BPM，只处理指定曲目。
+  void ensureTrackBpms({required Iterable<String> trackIds}) {
+    _pendingBpmTrackIds.addAll(trackIds.where((id) => id.isNotEmpty));
+    if (_bpmAnalysisRunning) {
+      return;
+    }
+    unawaited(_runBpmScan());
+  }
+
+  async_lib.Future<void> _runBpmScan() async {
+    _bpmAnalysisRunning = true;
+    try {
+      while (_pendingBpmTrackIds.isNotEmpty) {
+        final pendingIds = Set<String>.of(_pendingBpmTrackIds);
+        _pendingBpmTrackIds.clear();
+        final tracks = List<AudioTrackModel>.of(_store._project.tracks);
+        for (final track in tracks) {
+          if (!pendingIds.contains(track.id)) {
+            continue;
+          }
+          // loopEndMs 非空表示已完成过分析（包括 BPM 识别失败的曲目）。
+          if (track.loopEndMs != null) {
+            continue;
+          }
+          final absPath = _store._resolveAssetAbsolutePath(track.asset);
+          if (absPath == null ||
+              absPath.isEmpty ||
+              !File(absPath).existsSync()) {
+            continue;
+          }
+          final analysis = await BpmDetector.detectFromFile(absPath);
+          if (analysis == null) {
+            continue;
+          }
+          _applyTrackAnalysis(track.id, analysis);
+        }
+      }
+    } finally {
+      _bpmAnalysisRunning = false;
+    }
+  }
+
+  void _applyTrackAnalysis(String trackId, TrackAudioAnalysis analysis) {
+    final tracks = _store._project.tracks;
+    final index = tracks.indexWhere((item) => item.id == trackId);
+    if (index < 0) {
+      return;
+    }
+    final current = tracks[index];
+    final nextBpm = analysis.bpm > 0 ? analysis.bpm : current.bpm;
+    if (current.bpm == nextBpm &&
+        current.loopStartMs == analysis.loopStartMs &&
+        current.loopEndMs == analysis.loopEndMs) {
+      return;
+    }
+    final nextTracks = [...tracks];
+    nextTracks[index] = current.copyWith(
+      bpm: nextBpm,
+      loopStartMs: analysis.loopStartMs,
+      loopEndMs: analysis.loopEndMs,
+    );
+    _store._project = _store._project.copyWith(tracks: nextTracks);
+    // 正在播放的曲目立即套用新的循环区间。
+    if (_loadedTrackId == trackId) {
+      _loopStartMs = analysis.loopStartMs;
+      _loopEndMs = analysis.loopEndMs;
+    }
+    _store._onProjectChanged(
+      notifyController: false,
+      notifyStage: false,
+      notifyLayerTree: false,
+      notifyAudio: true,
+      notifyDice: false,
+      notifyTransform: false,
+      invalidateRenderList: false,
+    );
+  }
+
   async_lib.Future<bool> _fadePlayerVolume({
+    required AudioPlayer player,
     required double from,
     required double to,
     required int transitionVersion,
@@ -820,8 +1408,8 @@ class _ProjectRuntimeDelegate {
     final stepDelayMilliseconds = fadeStepCount <= 1
         ? 0
         : (ProjectStore._audioFadeTotalDuration.inMilliseconds /
-                  (fadeStepCount - 1))
-              .round();
+                (fadeStepCount - 1))
+            .round();
     final stepDelay = stepDelayMilliseconds <= 0
         ? Duration.zero
         : Duration(milliseconds: stepDelayMilliseconds);
@@ -829,7 +1417,7 @@ class _ProjectRuntimeDelegate {
       return false;
     }
     if ((start - end).abs() < 0.0001) {
-      await _audioPlayer.setVolume(end);
+      await player.setVolume(end);
       return _isAudioTransitionCurrent(transitionVersion);
     }
     for (var step = 1; step <= fadeStepCount; step++) {
@@ -838,7 +1426,7 @@ class _ProjectRuntimeDelegate {
       }
       final progress = step / fadeStepCount;
       final volume = start + (end - start) * progress;
-      await _audioPlayer.setVolume(volume);
+      await player.setVolume(volume);
       if (step < fadeStepCount && stepDelay > Duration.zero) {
         await async_lib.Future<void>.delayed(stepDelay);
       }
@@ -864,9 +1452,8 @@ class _ProjectRuntimeDelegate {
       return false;
     }
     final track = _store._findTrackById(trackId);
-    final absPath = track == null
-        ? null
-        : _store._resolveAssetAbsolutePath(track.asset);
+    final absPath =
+        track == null ? null : _store._resolveAssetAbsolutePath(track.asset);
     if (absPath == null || absPath.isEmpty || !File(absPath).existsSync()) {
       _setAudioError(track == null ? '音频路径无效。' : '未找到音频文件：${track.asset}');
       return false;
@@ -876,45 +1463,80 @@ class _ProjectRuntimeDelegate {
       return false;
     }
 
-    final startVolume = (initialVolume ?? _store._project.audioState.volume)
-        .clamp(0.0, 1.0)
-        .toDouble();
-    await _audioPlayer.setReleaseMode(
-      _store._project.audioState.loop ? ReleaseMode.loop : ReleaseMode.stop,
-    );
-    await _audioPlayer.setVolume(startVolume);
+    // 套用自动裁剪后的循环区间；异常数据回退为整段循环。
+    final loopStartMs = track?.loopStartMs ?? 0;
+    final loopEndMs = track?.loopEndMs ?? 0;
+    _loopStartMs = loopStartMs < 0 ? 0 : loopStartMs;
+    _loopEndMs = loopEndMs > _loopStartMs ? loopEndMs : 0;
+
+    final startVolume =
+        ((initialVolume ?? _store._project.audioState.volume) * _bgmGain)
+            .clamp(0.0, 1.0)
+            .toDouble();
+    await _activeAudioPlayer.setReleaseMode(ReleaseMode.stop);
+    await _activeAudioPlayer.setVolume(startVolume);
     if (transitionVersion != null &&
         !_isAudioTransitionCurrent(transitionVersion)) {
       return false;
     }
 
-    if (_loadedTrackId == trackId) {
-      await _audioPlayer.resume();
+    final sameTrackLoaded = _loadedTrackId == trackId;
+    if (sameTrackLoaded) {
+      if (_activeTrackCompleted) {
+        await _activeAudioPlayer.seek(Duration(milliseconds: _loopStartMs));
+        _activeTrackCompleted = false;
+      }
+      await _activeAudioPlayer.resume();
     } else {
-      await _audioPlayer.play(DeviceFileSource(absPath));
+      await _activeAudioPlayer.play(DeviceFileSource(absPath));
+      if (_loopStartMs > 0) {
+        await _activeAudioPlayer.seek(Duration(milliseconds: _loopStartMs));
+      }
       _loadedTrackId = trackId;
+      _knownTrackDuration = null;
+      _standbyLoadedTrackId = null;
+      _activeTrackCompleted = false;
     }
-    await _audioPlayer.setVolume(startVolume);
+    await _activeAudioPlayer.setVolume(startVolume);
     if (transitionVersion != null &&
         !_isAudioTransitionCurrent(transitionVersion)) {
       return false;
+    }
+
+    // 预加载备用播放器，用于循环接缝的等功率交叉淡化。
+    unawaited(_prepareStandbyTrack(trackId, absPath));
+    // 尚未分析过的曲目（含旧项目）后台识别 BPM 与首尾静音。
+    if (track != null && track.loopEndMs == null) {
+      ensureTrackBpms(trackIds: [trackId]);
     }
 
     _setAudioError(null);
     _store._project = _store._project.copyWith(
       audioState: _store._project.audioState.copyWith(isPlaying: true),
     );
+    _startLoopWatcher();
+    _startRestWatch();
     _store._onProjectChanged();
     return true;
   }
 
   async_lib.Future<void> _switchTrackWithFade(int transitionVersion) async {
     _isSwitchingTrackWithFade = true;
+    _stopLoopWatcher();
+    final wasCrossfading = _crossfadeActive;
+    _crossfadeActive = false;
+    _crossfadeStartedAt = null;
+    if (wasCrossfading) {
+      // 交叉淡化途中切歌：先停掉正在淡入的播放器，避免双声部重叠。
+      await _inactiveAudioPlayer.stop();
+      await _inactiveAudioPlayer.setVolume(0);
+    }
     try {
-      final fadeOutStartVolume = _store._project.audioState.volume
-          .clamp(0.0, 1.0)
-          .toDouble();
+      final fadeOutStartVolume =
+          _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
+          _bgmGain;
       final fadedOut = await _fadePlayerVolume(
+        player: _activeAudioPlayer,
         from: fadeOutStartVolume,
         to: 0,
         transitionVersion: transitionVersion,
@@ -924,10 +1546,13 @@ class _ProjectRuntimeDelegate {
       }
 
       await _audioPlayer.stop();
+      await _standbyAudioPlayer.stop();
       if (!_isAudioTransitionCurrent(transitionVersion)) {
         return;
       }
       _loadedTrackId = null;
+      _standbyLoadedTrackId = null;
+      _knownTrackDuration = null;
 
       final started = await _startCurrentTrackPlayback(
         initialVolume: 0,
@@ -943,10 +1568,11 @@ class _ProjectRuntimeDelegate {
         return;
       }
 
-      final fadeInTargetVolume = _store._project.audioState.volume
-          .clamp(0.0, 1.0)
-          .toDouble();
+      final fadeInTargetVolume =
+          _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
+          _bgmGain;
       final fadedIn = await _fadePlayerVolume(
+        player: _activeAudioPlayer,
         from: 0,
         to: fadeInTargetVolume,
         transitionVersion: transitionVersion,
@@ -954,7 +1580,7 @@ class _ProjectRuntimeDelegate {
       if (!fadedIn || !_isAudioTransitionCurrent(transitionVersion)) {
         return;
       }
-      await _audioPlayer.setVolume(fadeInTargetVolume);
+      await _activeAudioPlayer.setVolume(fadeInTargetVolume);
       _store._onProjectChanged();
     } finally {
       if (_isAudioTransitionCurrent(transitionVersion)) {
@@ -1006,9 +1632,30 @@ class _ProjectRuntimeDelegate {
       _store._project = _store._project.copyWith(
         audioState: _store._project.audioState.copyWith(loop: next),
       );
-      await _audioPlayer.setReleaseMode(
-        next ? ReleaseMode.loop : ReleaseMode.stop,
+      // 原生层不启用 loop，循环完全由交叉淡化调度实现。
+      await _audioPlayer.setReleaseMode(ReleaseMode.stop);
+      await _standbyAudioPlayer.setReleaseMode(ReleaseMode.stop);
+      if (!next) {
+        _stopLoopWatcher();
+        if (_crossfadeActive) {
+          _crossfadeActive = false;
+          _crossfadeStartedAt = null;
+          await _inactiveAudioPlayer.stop();
+          await _activeAudioPlayer.setVolume(
+        _store._project.audioState.volume * _bgmGain,
       );
+        }
+      } else if (_store._project.audioState.isPlaying) {
+        final trackId = _loadedTrackId;
+        final track = trackId == null ? null : _store._findTrackById(trackId);
+        final absPath = track == null
+            ? null
+            : _store._resolveAssetAbsolutePath(track.asset);
+        if (trackId != null && absPath != null) {
+          unawaited(_prepareStandbyTrack(trackId, absPath));
+        }
+        _startLoopWatcher();
+      }
       _store._onProjectChanged();
     } catch (e, st) {
       debugPrint('toggleLoop failed: $e\n$st');
@@ -1022,7 +1669,10 @@ class _ProjectRuntimeDelegate {
       _store._project = _store._project.copyWith(
         audioState: _store._project.audioState.copyWith(volume: nextVolume),
       );
-      await _audioPlayer.setVolume(nextVolume);
+      // 交叉淡化进行中由调度器按曲线同步两个播放器，这里只记录主音量。
+      if (!_crossfadeActive) {
+        await _activeAudioPlayer.setVolume(nextVolume * _bgmGain);
+      }
       _store._onProjectChanged();
     } catch (e, st) {
       debugPrint('setVolume failed: $e\n$st');
@@ -1034,7 +1684,19 @@ class _ProjectRuntimeDelegate {
     final transitionVersion = _beginAudioTransition();
     try {
       if (_store._project.audioState.isPlaying) {
-        await _audioPlayer.pause();
+        _stopLoopWatcher();
+        _stopRestWatch();
+        _resetBgmGains();
+        if (_crossfadeActive) {
+          _crossfadeActive = false;
+          _crossfadeStartedAt = null;
+          await _inactiveAudioPlayer.pause();
+          await _inactiveAudioPlayer.setVolume(0);
+          await _activeAudioPlayer.setVolume(
+        _store._project.audioState.volume * _bgmGain,
+      );
+        }
+        await _activeAudioPlayer.pause();
         _store._project = _store._project.copyWith(
           audioState: _store._project.audioState.copyWith(isPlaying: false),
         );
@@ -1050,9 +1712,20 @@ class _ProjectRuntimeDelegate {
 
   async_lib.Future<void> _stopPlayback() async {
     _beginAudioTransition();
+    _stopLoopWatcher();
+    _stopRestWatch();
+    _resetBgmGains();
+    _playedSinceRest = Duration.zero;
+    _crossfadeActive = false;
+    _crossfadeStartedAt = null;
     try {
       await _audioPlayer.stop();
+      await _standbyAudioPlayer.stop();
       _loadedTrackId = null;
+      _standbyLoadedTrackId = null;
+      _knownTrackDuration = null;
+      _loopStartMs = 0;
+      _loopEndMs = 0;
       _store._project = _store._project.copyWith(
         audioState: _store._project.audioState.copyWith(isPlaying: false),
       );

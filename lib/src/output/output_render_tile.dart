@@ -8,10 +8,12 @@ class OutputRenderTile extends StatelessWidget {
     super.key,
     required this.item,
     required this.renderedHeight,
+    this.textScale = 1,
   });
 
   final RenderItem item;
   final double? renderedHeight;
+  final double textScale;
 
   @override
   Widget build(BuildContext context) {
@@ -23,6 +25,7 @@ class OutputRenderTile extends StatelessWidget {
           item: item,
           renderedHeight: renderedHeight,
           showImagePlaceholder: false,
+          textScale: textScale,
         ),
       ],
     );

@@ -251,16 +251,13 @@ class _OutputWindowAppState extends State<OutputWindowApp> {
                       angle: item.worldRotation,
                       alignment: Alignment.center,
                       child: item.type == NodeType.text
-                          ? Transform.scale(
-                              scale: item.worldScale,
-                              alignment: Alignment.center,
-                              child: IntrinsicWidth(
-                                child: IntrinsicHeight(
-                                  child: OutputRenderTile(
-                                    item: item,
-                                    renderedHeight: null,
-                                  ),
-                                ),
+                          ? SizedBox(
+                              width: item.baseWidth * item.worldScale * uniformScale,
+                              height: item.baseHeight * item.worldScale * uniformScale,
+                              child: OutputRenderTile(
+                                item: item,
+                                renderedHeight: null,
+                                textScale: item.worldScale * uniformScale,
                               ),
                             )
                           : Builder(

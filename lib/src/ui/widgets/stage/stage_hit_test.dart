@@ -19,22 +19,14 @@ String? hitTestTopDown({
     if (!item.visible || item.opacity <= 0) {
       continue;
     }
-    // Text nodes use Transform.scale for worldScale, so their rendered size
-    // is baseWidth * worldScale (without viewport scaleX/scaleY).
-    final isText = item.type == NodeType.text;
+    // 文字与 preserveAspect 图层一样使用等比缩放，避免窗口尺寸变化时错位。
+    final useUniformScale =
+        item.type == NodeType.text || item.preserveAspect;
     final rect = Rect.fromLTWH(
       item.worldPosition.dx * scaleX,
       item.worldPosition.dy * scaleY,
-      isText
-          ? item.baseWidth * item.worldScale
-          : item.baseWidth *
-              item.worldScale *
-              (item.preserveAspect ? uniformScale : scaleX),
-      isText
-          ? item.baseHeight * item.worldScale
-          : item.baseHeight *
-              item.worldScale *
-              (item.preserveAspect ? uniformScale : scaleY),
+      item.baseWidth * item.worldScale * (useUniformScale ? uniformScale : scaleX),
+      item.baseHeight * item.worldScale * (useUniformScale ? uniformScale : scaleY),
     );
     final center = rect.center;
     final local = localPosition - center;
