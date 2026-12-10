@@ -64,6 +64,10 @@ class ProjectController extends GetxController {
         return _handleDiceRollPreset(call.arguments);
       case 'dice_roll_fate':
         return _handleDiceRollFate(call.arguments);
+      case 'dice_roll_check':
+        return _handleDiceRollCheck(call.arguments);
+      case 'dice_set_challenge':
+        return _handleDiceSetChallenge(call.arguments);
       case 'dice_roll_custom':
         return _handleDiceRollCustom(call.arguments);
       case 'dice_set_dark':
@@ -301,7 +305,10 @@ class ProjectController extends GetxController {
   }
 
   Map<String, dynamic> _handleDiceGetState() {
-    return {'darkDice': store.darkDiceEnabled};
+    return {
+      'darkDice': store.darkDiceEnabled,
+      'challengeValue': store.diceChallengeValue,
+    };
   }
 
   Map<String, dynamic> _handleDiceRollPreset(dynamic arguments) {
@@ -318,6 +325,20 @@ class ProjectController extends GetxController {
     final result = store.rollFateDice(bonus: bonus, modifierMode: mode);
     update();
     return {'result': result};
+  }
+
+  Map<String, dynamic> _handleDiceRollCheck(dynamic arguments) {
+    final d4Count = _extractInt(arguments, 'd4Count', 0);
+    final challenge = _extractInt(arguments, 'challenge', store.diceChallengeValue);
+    final result = store.rollCheckDice(d4Count: d4Count, challenge: challenge);
+    update();
+    return {'result': result};
+  }
+
+  dynamic _handleDiceSetChallenge(dynamic arguments) {
+    final value = _extractInt(arguments, 'value', store.diceChallengeValue);
+    store.setDiceChallengeValue(value);
+    return null;
   }
 
   Map<String, dynamic> _handleDiceRollCustom(dynamic arguments) {

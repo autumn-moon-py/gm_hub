@@ -173,6 +173,16 @@ extension ProjectStoreRuntimeOps on ProjectStore {
     );
   }
 
+  int get diceChallengeValue => _runtime.diceChallengeValue;
+
+  void setDiceChallengeValue(int value) {
+    _runtime.setDiceChallengeValue(value);
+  }
+
+  String rollCheckDice({int d4Count = 0, int? challenge}) {
+    return _runtime.rollCheckDice(d4Count: d4Count, challenge: challenge);
+  }
+
   void setTrack(String? trackId) {
     _runtime.setTrack(trackId);
   }

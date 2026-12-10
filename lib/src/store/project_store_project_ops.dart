@@ -623,12 +623,52 @@ extension ProjectStoreProjectOps on ProjectStore {
     if (backgroundGroup == null || !backgroundGroup.isGroup) {
       return false;
     }
-    for (final child in backgroundGroup.children) {
-      if (child.id == id && child.type == NodeType.image) {
-        return true;
+    // 背景组下的子分组内部的图片同样属于背景图层
+    final target = _findNodeById(backgroundGroup, id);
+    return target != null && target.type == NodeType.image;
+  }
+
+  /// 背景图层互斥显示：仅显示 [visibleId]，其余背景图片全部隐藏，
+  /// 并确保目标图层所在的分组链可见，避免图片被隐藏的分组遮挡。
+  NodeModel _applyBackgroundExclusiveVisibility(
+    NodeModel node,
+    String visibleId,
+    Set<String> notifyIds,
+  ) {
+    if (!node.isGroup) {
+      if (node.type == NodeType.image) {
+        final nextVisible = node.id == visibleId;
+        if (node.visible != nextVisible) {
+          notifyIds.add(node.id);
+          return node.copyWith(visible: nextVisible);
+        }
       }
+      return node;
     }
-    return false;
+    var childrenChanged = false;
+    final updatedChildren = node.children.map((child) {
+      final updated = _applyBackgroundExclusiveVisibility(
+        child,
+        visibleId,
+        notifyIds,
+      );
+      if (!identical(updated, child)) {
+        childrenChanged = true;
+      }
+      return updated;
+    }).toList(growable: false);
+    final revealGroup = !node.visible &&
+        _findNodeById(node, visibleId) != null;
+    if (!childrenChanged && !revealGroup) {
+      return node;
+    }
+    if (revealGroup) {
+      notifyIds.add(node.id);
+    }
+    return node.copyWith(
+      children: childrenChanged ? updatedChildren : node.children,
+      visible: revealGroup ? true : null,
+    );
   }
 
   void toggleNodeVisible(String id) {
@@ -643,16 +683,11 @@ extension ProjectStoreProjectOps on ProjectStore {
         root: _mutateNode(
           _project.root,
           'group_background',
-          (node) {
-            final updatedChildren = node.children.map((child) {
-              if (child.type != NodeType.image) {
-                return child;
-              }
-              nodeIdsToNotify.add(child.id);
-              return child.copyWith(visible: child.id == id);
-            }).toList(growable: false);
-            return node.copyWith(children: updatedChildren);
-          },
+          (node) => _applyBackgroundExclusiveVisibility(
+            node,
+            id,
+            nodeIdsToNotify,
+          ),
         ),
       );
     } else {

@@ -406,6 +406,13 @@ class _LayerTreeRowBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 文本图层默认展示文案内容；用户显式重命名后优先展示名称
+    final textPreview = node.isText ? (node.text ?? '').trim() : '';
+    final nameText = node.name.trim();
+    final useName = nameText.isNotEmpty && nameText != '文字';
+    final displayLabel = node.isText && !useName && textPreview.isNotEmpty
+        ? textPreview
+        : node.name;
     return Container(
       padding: EdgeInsets.only(left: 10 + level * 16, right: 4),
       height: 34,
@@ -435,9 +442,7 @@ class _LayerTreeRowBody extends StatelessWidget {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              node.isText && (node.text?.trim().isNotEmpty ?? false)
-                  ? node.text!.trim()
-                  : node.name,
+              displayLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 13),

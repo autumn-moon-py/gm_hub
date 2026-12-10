@@ -19,6 +19,10 @@ class _DiceWindowAppState extends State<DiceWindowApp> {
   final TextEditingController _formulaController = TextEditingController();
   final TextEditingController _fateBonusController =
       TextEditingController(text: '0');
+  final TextEditingController _d4CountController =
+      TextEditingController(text: '0');
+  final TextEditingController _challengeController =
+      TextEditingController(text: '10');
   String _fateModifierMode = 'none';
   String _lastResult = '';
   bool _darkDice = false;
@@ -49,6 +53,10 @@ class _DiceWindowAppState extends State<DiceWindowApp> {
         final bonus = state['fateDefaultBonus'];
         if (bonus != null) {
           _fateBonusController.text = bonus.toString();
+        }
+        final challenge = state['challengeValue'];
+        if (challenge != null) {
+          _challengeController.text = challenge.toString();
         }
       });
     } catch (_) {
@@ -86,6 +94,8 @@ class _DiceWindowAppState extends State<DiceWindowApp> {
   void dispose() {
     _formulaController.dispose();
     _fateBonusController.dispose();
+    _d4CountController.dispose();
+    _challengeController.dispose();
     super.dispose();
   }
 
@@ -132,6 +142,42 @@ class _DiceWindowAppState extends State<DiceWindowApp> {
         });
       }
     }
+  }
+
+  Future<void> _rollCheck() async {
+    final d4Count = int.tryParse(_d4CountController.text.trim()) ?? 0;
+    final challenge = int.tryParse(_challengeController.text.trim()) ?? 10;
+    try {
+      final result = await DesktopMultiWindow.invokeMethod(
+        0,
+        'dice_roll_check',
+        {'d4Count': d4Count, 'challenge': challenge},
+      );
+      final text = _extractString(result, 'result');
+      if (mounted) {
+        setState(() {
+          _lastResult = text;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _lastResult = '投掷失败: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _syncChallenge(String text) async {
+    final value = int.tryParse(text.trim());
+    if (value == null || value <= 0) return;
+    try {
+      await DesktopMultiWindow.invokeMethod(
+        0,
+        'dice_set_challenge',
+        {'value': value},
+      );
+    } catch (_) {}
   }
 
   Future<void> _rollCustom() async {
@@ -333,6 +379,78 @@ class _DiceWindowAppState extends State<DiceWindowApp> {
                             child: const Text('-', style: TextStyle(fontSize: 14)),
                           ),
                         ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 58,
+                        height: 32,
+                        child: OutlinedButton(
+                          onPressed: _rollCheck,
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text('狩魂'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 26,
+                        child: TextField(
+                          controller: _d4CountController,
+                          keyboardType: TextInputType.number,
+                          textAlign: TextAlign.center,
+                          textAlignVertical: const TextAlignVertical(y: -0.5),
+                          inputFormatters: [
+                            FilteringTextInputFormatter.allow(RegExp(r'[0-9]*')),
+                          ],
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                            hintText: '0',
+                            contentPadding: EdgeInsets.only(
+                              left: 3,
+                              right: 0,
+                              top: 6,
+                              bottom: 6,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      const Text('d4', style: TextStyle(fontSize: 12)),
+                      const SizedBox(width: 6),
+                      const Text('挑战', style: TextStyle(fontSize: 12)),
+                      const SizedBox(width: 2),
+                      SizedBox(
+                        width: 34,
+                        child: TextField(
+                          controller: _challengeController,
+                          keyboardType: TextInputType.number,
+                          textAlign: TextAlign.center,
+                          textAlignVertical: const TextAlignVertical(y: -0.5),
+                          inputFormatters: [
+                            FilteringTextInputFormatter.allow(RegExp(r'[0-9]*')),
+                          ],
+                          onChanged: _syncChallenge,
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                            hintText: '10',
+                            contentPadding: EdgeInsets.only(
+                              left: 3,
+                              right: 0,
+                              top: 6,
+                              bottom: 6,
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),

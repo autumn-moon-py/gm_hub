@@ -69,6 +69,7 @@ class _ProjectRuntimeDelegate {
   double _flowTargetScrollOffset = 0;
   bool _dicePanelCollapsed = false;
   bool _darkDiceEnabled = false;
+  int _diceChallengeValue = 10;
   final List<QQMessageItem> _qqMessages = <QQMessageItem>[];
   late final QQGroupBridge _qqBridge;
   late final CocPanelService _cocPanelService =
@@ -97,6 +98,7 @@ class _ProjectRuntimeDelegate {
   MousePanelService get mousePanel => _mousePanelService;
   bool get dicePanelCollapsed => _dicePanelCollapsed;
   bool get darkDiceEnabled => _darkDiceEnabled;
+  int get diceChallengeValue => _diceChallengeValue;
   String get qqGroupId => _qqGroupId;
   bool get qqShowEnabled => _qqShowEnabled;
   QQGroupBridgeStatus get qqBridgeStatus => _qqBridgeStatus;
@@ -238,6 +240,14 @@ class _ProjectRuntimeDelegate {
       notifyDice: true,
       notifyTransform: false,
     );
+  }
+
+  void setDiceChallengeValue(int value) {
+    final next = value.clamp(1, 99).toInt();
+    if (_diceChallengeValue == next) {
+      return;
+    }
+    _diceChallengeValue = next;
   }
 
   void setQqGroupId(String groupId) {
@@ -445,6 +455,38 @@ class _ProjectRuntimeDelegate {
     }
     final detailed = detailedLines.join('\n');
     _pushDiceResult(summary: summary, detailed: detailed);
+    return detailed;
+  }
+
+  /// D20 + nD4 行动检定：总值大于挑战值即通过，每超出 5 点追加 1 个成功等级。
+  /// d20 掷出 20 且通过时等级 +1，掷出 1 且通过时等级 -1。
+  String rollCheckDice({int d4Count = 0, int? challenge}) {
+    final d4 = d4Count < 0 ? 0 : d4Count;
+    final target = (challenge ?? _diceChallengeValue).clamp(1, 99).toInt();
+    _diceChallengeValue = target;
+
+    final d20 = _random.nextInt(20) + 1;
+    final rolls = List<int>.generate(d4, (_) => _random.nextInt(4) + 1);
+    final d4Total = rolls.fold<int>(0, (sum, value) => sum + value);
+    final total = d20 + d4Total;
+    final diff = total - target;
+
+    var levels = diff <= 0 ? 0 : 1 + diff ~/ 5;
+    if (diff > 0) {
+      if (d20 == 20) {
+        levels += 1;
+      } else if (d20 == 1) {
+        levels = math.max(0, levels - 1);
+      }
+    }
+
+    final expression = d4 > 0 ? 'd20+${d4}d4' : 'd20';
+    final d4Part = d4 > 0 ? '+[${rolls.join(',')}]($d4Total)' : '';
+    final head = '出值：$expression=[$d20]($d20)$d4Part=$total';
+    final challengeLine = '挑战值：$target = $target';
+    final verdict = diff > 0 ? '成功等级：$levels' : '失败';
+    final detailed = '$head\n$challengeLine\n$verdict';
+    _pushDiceResult(summary: '$head，$verdict', detailed: detailed);
     return detailed;
   }
 

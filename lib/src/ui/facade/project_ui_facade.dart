@@ -364,5 +364,9 @@ class DiceControlFacade {
     int? difficulty,
   }) =>
       _store.rollFateDice(bonus: bonus, modifierMode: modifierMode, difficulty: difficulty);
+  int get diceChallengeValue => _store.diceChallengeValue;
+  void setDiceChallengeValue(int value) => _store.setDiceChallengeValue(value);
+  String rollCheckDice({int d4Count = 0, int? challenge}) =>
+      _store.rollCheckDice(d4Count: d4Count, challenge: challenge);
   void clearFlowMessages() => _store.clearFlowMessages();
 }

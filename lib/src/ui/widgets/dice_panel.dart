@@ -28,6 +28,8 @@ class _DicePanelState extends State<DicePanel> {
   final TextEditingController _formulaController = TextEditingController();
   late final TextEditingController _fateBonusController;
   late final TextEditingController _fateDifficultyController;
+  late final TextEditingController _d4CountController;
+  late final TextEditingController _challengeController;
   late final TextEditingController _qqGroupController;
   final ScrollController _feedScrollController = ScrollController();
   final List<_DiceFeedEntry> _feed = <_DiceFeedEntry>[];
@@ -45,6 +47,10 @@ class _DicePanelState extends State<DicePanel> {
       text: widget.fateDefaultBonus.toString(),
     );
     _fateDifficultyController = TextEditingController();
+    _d4CountController = TextEditingController(text: '0');
+    _challengeController = TextEditingController(
+      text: widget.facade.diceChallengeValue.toString(),
+    );
     _qqGroupController = TextEditingController(text: widget.facade.qqGroupId);
     if (Get.isRegistered<ProjectController>()) {
       final session = Get.find<ProjectController>().roomSession;
@@ -68,6 +74,8 @@ class _DicePanelState extends State<DicePanel> {
     _formulaController.dispose();
     _fateBonusController.dispose();
     _fateDifficultyController.dispose();
+    _d4CountController.dispose();
+    _challengeController.dispose();
     _qqGroupController.dispose();
     _feedScrollController.dispose();
     super.dispose();
@@ -277,6 +285,79 @@ class _DicePanelState extends State<DicePanel> {
                             ),
                           ],
                         ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 58,
+                        height: 32,
+                        child: OutlinedButton(
+                          onPressed: _rollCheck,
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text('狩魂'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 26,
+                        child: TextField(
+                          controller: _d4CountController,
+                          keyboardType: TextInputType.number,
+                          textAlign: TextAlign.center,
+                          textAlignVertical: const TextAlignVertical(y: -0.5),
+                          inputFormatters: [
+                            FilteringTextInputFormatter.allow(RegExp(r'[0-9]*')),
+                          ],
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                            hintText: '0',
+                            contentPadding: EdgeInsets.only(
+                              left: 3,
+                              right: 0,
+                              top: 6,
+                              bottom: 6,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      const Text('d4', style: TextStyle(fontSize: 12)),
+                      const SizedBox(width: 6),
+                      const Text('挑战', style: TextStyle(fontSize: 12)),
+                      const SizedBox(width: 2),
+                      SizedBox(
+                        width: 34,
+                        child: TextField(
+                          controller: _challengeController,
+                          keyboardType: TextInputType.number,
+                          textAlign: TextAlign.center,
+                          textAlignVertical: const TextAlignVertical(y: -0.5),
+                          inputFormatters: [
+                            FilteringTextInputFormatter.allow(RegExp(r'[0-9]*')),
+                          ],
+                          onChanged: _onChallengeChanged,
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                            hintText: '10',
+                            contentPadding: EdgeInsets.only(
+                              left: 3,
+                              right: 0,
+                              top: 6,
+                              bottom: 6,
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -675,6 +756,26 @@ class _DicePanelState extends State<DicePanel> {
     setState(() {
       _fateModifierMode = enabled ? mode : FateDiceModifierMode.none;
     });
+  }
+
+  void _rollCheck() {
+    final d4Count = int.tryParse(_d4CountController.text.trim()) ?? 0;
+    final challenge =
+        int.tryParse(_challengeController.text.trim()) ??
+        widget.facade.diceChallengeValue;
+    _appendLocalResult(
+      widget.facade.rollCheckDice(
+        d4Count: d4Count.clamp(0, 99).toInt(),
+        challenge: challenge.clamp(1, 99).toInt(),
+      ),
+    );
+  }
+
+  void _onChallengeChanged(String text) {
+    final value = int.tryParse(text.trim());
+    if (value != null && value > 0) {
+      widget.facade.setDiceChallengeValue(value.clamp(1, 99).toInt());
+    }
   }
 
   void _adjustFateBonus(int delta) {
