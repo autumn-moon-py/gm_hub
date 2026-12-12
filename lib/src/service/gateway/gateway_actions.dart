@@ -221,11 +221,14 @@ class GatewayActions {
     required bool requirePath,
   }) async {
     final explicit = _optionalString(body, 'path');
-    final target = explicit ?? (requirePath ? null : controller.store.projectFilePath);
+    final target =
+        explicit ?? (requirePath ? null : controller.store.projectFilePath);
     if (target == null || target.isEmpty) {
       throw GatewayException(
         'INVALID_ARG',
-        requirePath ? 'project.saveAs 需要 path' : '当前项目没有保存路径，请先用 project.saveAs 指定 path',
+        requirePath
+            ? 'project.saveAs 需要 path'
+            : '当前项目没有保存路径，请先用 project.saveAs 指定 path',
       );
     }
 
@@ -239,7 +242,7 @@ class GatewayActions {
     return {
       'path': target,
       'bytes': file.existsSync() ? file.lengthSync() : 0,
-      if (backupPath != null) 'backup': backupPath,
+      'backup': ?backupPath,
     };
   }
 
@@ -248,9 +251,10 @@ class GatewayActions {
     if (!file.existsSync()) {
       return null;
     }
-    final stamp = DateTime.now()
-        .toIso8601String()
-        .replaceAll(RegExp(r'[:.]'), '-');
+    final stamp = DateTime.now().toIso8601String().replaceAll(
+      RegExp(r'[:.]'),
+      '-',
+    );
     final backup = '$path.bak-$stamp';
     file.copySync(backup);
     return backup;
@@ -368,7 +372,9 @@ class GatewayActions {
     return {'trackId': controller.store.project.audioState.currentTrackId};
   }
 
-  Future<Map<String, Object?>> _audioTransport(Map<String, dynamic> body) async {
+  Future<Map<String, Object?>> _audioTransport(
+    Map<String, dynamic> body,
+  ) async {
     final action = _requireString(body, 'action');
     if (action == 'playPause') {
       controller.store.playPause();
@@ -425,13 +431,13 @@ class GatewayActions {
   }
 
   Future<Map<String, Object?>> _roomPublish(Map<String, dynamic> body) async {
-    await controller.roomSession.publishCurrentStage(
-      auto: _flag(body, 'auto'),
-    );
+    await controller.roomSession.publishCurrentStage(auto: _flag(body, 'auto'));
     return roomSnapshot();
   }
 
-  Future<Map<String, Object?>> _roomCharacters(Map<String, dynamic> body) async {
+  Future<Map<String, Object?>> _roomCharacters(
+    Map<String, dynamic> body,
+  ) async {
     final raw = body['characters'];
     if (raw is! List) {
       throw GatewayException('INVALID_ARG', 'characters 必须是数组');
@@ -483,9 +489,7 @@ class GatewayActions {
     return windowSnapshot();
   }
 
-  Future<Map<String, Object?>> _layerAddGroup(
-    Map<String, dynamic> body,
-  ) async {
+  Future<Map<String, Object?>> _layerAddGroup(Map<String, dynamic> body) async {
     final id = controller.store.addGroupNode(
       parentId: _optionalString(body, 'parentId'),
       name: _optionalString(body, 'name'),
@@ -610,9 +614,7 @@ class GatewayActions {
     return _nodeBrief(id);
   }
 
-  Future<Map<String, Object?>> _transformMove(
-    Map<String, dynamic> body,
-  ) async {
+  Future<Map<String, Object?>> _transformMove(Map<String, dynamic> body) async {
     final ids = _requireIds(body);
     final dx = _optionalDouble(body, 'dx') ?? 0;
     final dy = _optionalDouble(body, 'dy') ?? 0;
@@ -732,7 +734,7 @@ class GatewayActions {
     throw GatewayException(
       'INVALID_ARG',
       '未知对齐方式: $raw（可选: '
-      '${AlignAction.values.map((item) => item.name).join(', ')}）',
+          '${AlignAction.values.map((item) => item.name).join(', ')}）',
     );
   }
 

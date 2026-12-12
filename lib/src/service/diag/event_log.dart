@@ -73,8 +73,8 @@ class EventLog {
   }) {
     final data = <String, Object?>{
       'message': message,
-      if (source != null) 'source': source,
-      if (stack != null) 'stack': stack,
+      'source': ?source,
+      'stack': ?stack,
       ...extra,
     };
     _append(_errorsFileName, 'error', 'error', data);
@@ -87,7 +87,12 @@ class EventLog {
     String? topic,
     DateTime? since,
   }) {
-    return _readRecent(_eventsFileName, limit: limit, topic: topic, since: since);
+    return _readRecent(
+      _eventsFileName,
+      limit: limit,
+      topic: topic,
+      since: since,
+    );
   }
 
   /// 读取最近的错误，按时间正序返回。

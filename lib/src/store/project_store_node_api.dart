@@ -29,9 +29,7 @@ extension ProjectStoreNodeApi on ProjectStore {
 
   List<String> _apiTargets(Iterable<String> ids) {
     return ids
-        .where(
-          (id) => id.isNotEmpty && id != 'root' && getNodeById(id) != null,
-        )
+        .where((id) => id.isNotEmpty && id != 'root' && getNodeById(id) != null)
         .toList(growable: false);
   }
 
@@ -208,7 +206,9 @@ extension ProjectStoreNodeApi on ProjectStore {
     _pushLayerHistorySnapshot();
     final rootWithoutNode = _removeNodes(_project.root, {id});
     _project = _project.copyWith(
-      root: _mutateChildrenOfParent(rootWithoutNode, targetParentId, (children) {
+      root: _mutateChildrenOfParent(rootWithoutNode, targetParentId, (
+        children,
+      ) {
         final list = [...children];
         list.insert(index.clamp(0, list.length), node);
         return list;
@@ -289,10 +289,10 @@ extension ProjectStoreNodeApi on ProjectStore {
           transform: current.transform.copyWith(
             x: x,
             y: y,
-            scale: scale == null ? null : scale.clamp(0.01, 100.0).toDouble(),
+            scale: scale?.clamp(0.01, 100.0).toDouble(),
             rotation: rotation,
           ),
-          opacity: opacity == null ? null : opacity.clamp(0.0, 1.0).toDouble(),
+          opacity: opacity?.clamp(0.0, 1.0).toDouble(),
         );
       }),
     );

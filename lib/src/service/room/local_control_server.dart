@@ -3,12 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart' show Color;
 
 import '../../app_info.dart';
 import '../../controller/project_controller.dart';
 import '../../model/project_model.dart';
-import '../../model/render_item.dart';
 import '../../store/project_store.dart';
 import '../diag/event_log.dart';
 import '../diag/screenshot_service.dart';
@@ -240,10 +238,7 @@ class LocalControlServer {
         case '/characters':
           return _respond(request, {
             'ok': true,
-            ...await _actions.run(
-              'room.characters',
-              await _readJson(request),
-            ),
+            ...await _actions.run('room.characters', await _readJson(request)),
           });
         case '/characters/publish':
           return _respond(request, {
@@ -259,11 +254,10 @@ class LocalControlServer {
           try {
             await _actions.run('layer.setVisible', body);
           } on GatewayException catch (error) {
-            return _respond(
-              request,
-              {'ok': false, 'error': error.message},
-              error.status,
-            );
+            return _respond(request, {
+              'ok': false,
+              'error': error.message,
+            }, error.status);
           }
           return _respond(request, {
             'ok': true,

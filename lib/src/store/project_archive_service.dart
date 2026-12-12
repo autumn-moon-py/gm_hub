@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:archive/archive.dart';
 import 'package:archive/archive_io.dart';
 
 import '../model/project_model.dart';
@@ -95,9 +94,7 @@ class ProjectArchiveService {
   }
 
   // 生成 manifest.json 的字节内容,标记为新格式(formatVersion=2)
-  static List<int> _encodeManifest({
-    required String toolVersion,
-  }) {
+  static List<int> _encodeManifest({required String toolVersion}) {
     final manifest = <String, dynamic>{
       'formatVersion': 2,
       'toolName': 'GM Hub',
@@ -113,10 +110,7 @@ class ProjectArchiveService {
       'version': model.version,
       'formatVersion': model.formatVersion,
       'name': model.name,
-      'canvas': {
-        'width': model.canvas.width,
-        'height': model.canvas.height,
-      },
+      'canvas': {'width': model.canvas.width, 'height': model.canvas.height},
       'root': model.root.toJson(),
       'audio': {
         'tracks': model.tracks.map((e) => e.toJson()).toList(),
@@ -135,18 +129,14 @@ class ProjectArchiveService {
     final archive = Archive();
 
     final manifestBytes = _encodeManifest(toolVersion: toolVersion);
-    archive.addFile(ArchiveFile(
-      'manifest.json',
-      manifestBytes.length,
-      manifestBytes,
-    ));
+    archive.addFile(
+      ArchiveFile('manifest.json', manifestBytes.length, manifestBytes),
+    );
 
     final projectBytes = utf8.encode(_encodeProjectJson(model));
-    archive.addFile(ArchiveFile(
-      'project.json',
-      projectBytes.length,
-      projectBytes,
-    ));
+    archive.addFile(
+      ArchiveFile('project.json', projectBytes.length, projectBytes),
+    );
 
     // 资源(图片/音频)本身已是压缩格式,ZIP 再压收益极小,直接 store 避免空耗 CPU
     assetMap.forEach((name, bytes) {
@@ -180,17 +170,13 @@ class ProjectArchiveService {
         encoder.create(tempFile.path);
         try {
           final manifestBytes = _encodeManifest(toolVersion: toolVersion);
-          encoder.addArchiveFile(ArchiveFile(
-            'manifest.json',
-            manifestBytes.length,
-            manifestBytes,
-          ));
+          encoder.addArchiveFile(
+            ArchiveFile('manifest.json', manifestBytes.length, manifestBytes),
+          );
           final projectBytes = utf8.encode(_encodeProjectJson(model));
-          encoder.addArchiveFile(ArchiveFile(
-            'project.json',
-            projectBytes.length,
-            projectBytes,
-          ));
+          encoder.addArchiveFile(
+            ArchiveFile('project.json', projectBytes.length, projectBytes),
+          );
           assetMap.forEach((name, bytes) {
             encoder.addArchiveFile(
               ArchiveFile(name, bytes.length, bytes)
