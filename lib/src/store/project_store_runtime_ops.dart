@@ -352,6 +352,7 @@ extension ProjectStoreRuntimeOps on ProjectStore {
     bool notifyTransform = true,
     bool invalidateRenderList = true,
     bool invalidateAssetExists = false,
+    bool pruneAssets = true,
   }) {
     _invalidateDerivedCaches(
       renderList: invalidateRenderList,
@@ -366,7 +367,9 @@ extension ProjectStoreRuntimeOps on ProjectStore {
       notifyDice: notifyDice,
       notifyTransform: notifyTransform,
     );
-    _pruneUnusedAssets();
+    if (pruneAssets) {
+      _pruneUnusedAssets();
+    }
   }
 
   async_lib.Future<void> _saveNow() async {
@@ -417,12 +420,12 @@ extension ProjectStoreRuntimeOps on ProjectStore {
         // 备份原文件
         await File(path).copy(backupPath);
 
-        // ZIP 压缩在 isolate 中执行,避免阻塞 UI
-        final zipBytes = await ProjectArchiveService.buildBytesInIsolate(
+        // ZIP 打包与写盘都在 isolate 中完成,避免阻塞 UI 且不产生整包内存副本
+        await ProjectArchiveService.writeToFileInIsolate(
+          filePath: path,
           model: result.model,
           assetMap: result.assetMap,
         );
-        await File(path).writeAsBytes(zipBytes, flush: true);
 
         // 重新加载以刷新 store 状态
         final newBytes = result.assetMap;

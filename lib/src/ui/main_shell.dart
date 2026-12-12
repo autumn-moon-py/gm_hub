@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../controller/project_controller.dart';
+import '../service/diag/screenshot_service.dart';
 import 'facade/project_ui_facade.dart';
 import 'main_shell/stage_content.dart';
 import 'widgets/bgm_panel.dart';
@@ -17,16 +18,19 @@ class MainShell extends GetView<ProjectController> {
   Widget build(BuildContext context) {
     final store = controller.store;
     final ui = MainShellUiFacade(store);
-    return FileDropWrapper(
-      facade: ui.layerTree,
-      child: _GlobalKeyboardHandler(
-        onUndo: () {
-          controller.undoLayerChange();
-        },
-        onDelete: () {
-          controller.deleteSelected();
-        },
-        child: MainShellBody(ui: ui),
+    return RepaintBoundary(
+      key: ScreenshotService.instance.windowKey,
+      child: FileDropWrapper(
+        facade: ui.layerTree,
+        child: _GlobalKeyboardHandler(
+          onUndo: () {
+            controller.undoLayerChange();
+          },
+          onDelete: () {
+            controller.deleteSelected();
+          },
+          child: MainShellBody(ui: ui),
+        ),
       ),
     );
   }

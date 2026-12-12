@@ -67,7 +67,8 @@ void handleLayerNodeActivate(
 }) {
   if (toggleSelection) {
     facade.toggleMultiSelect(node.id);
-  } else {
+  } else if (facade.selection != node.id || facade.selectedIds.length != 1) {
+    // 已唯一选中时不再调用 selectNode,否则会触发取消选中的 toggle 行为
     facade.selectNode(node.id);
   }
   if (node.isText) {

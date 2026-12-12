@@ -282,7 +282,7 @@ extension ProjectStoreNodeOps on ProjectStore {
         ),
       ),
     );
-    _onProjectChanged();
+    _onGeometryChanged();
   }
 
   /// 角点缩放文字时直接调整字号，避免拉伸位图导致模糊。
@@ -317,7 +317,7 @@ extension ProjectStoreNodeOps on ProjectStore {
         (item) => item.copyWith(fontSize: next),
       ),
     );
-    _onProjectChanged();
+    _onGeometryChanged();
   }
 
   void rotateSelection(double deltaRadians) {
@@ -340,7 +340,7 @@ extension ProjectStoreNodeOps on ProjectStore {
         ),
       ),
     );
-    _onProjectChanged();
+    _onGeometryChanged();
   }
 
   void resetSelectionRotation() {
@@ -361,7 +361,7 @@ extension ProjectStoreNodeOps on ProjectStore {
         ),
       ),
     );
-    _onProjectChanged();
+    _onGeometryChanged();
   }
 
   bool resetSelectionImageTransform() {
@@ -399,7 +399,7 @@ extension ProjectStoreNodeOps on ProjectStore {
         ),
       ),
     );
-    _onProjectChanged();
+    _onGeometryChanged();
     return true;
   }
 
@@ -683,7 +683,7 @@ extension ProjectStoreNodeOps on ProjectStore {
       }
       _pushLayerHistorySnapshot();
       _project = _project.copyWith(root: nextRoot);
-      _onProjectChanged();
+      _onGeometryChanged();
       return true;
     }
     if (node.type != NodeType.image) {
@@ -697,7 +697,7 @@ extension ProjectStoreNodeOps on ProjectStore {
         (current) => _stretchImageNodeToOutputSize(current, canvas),
       ),
     );
-    _onProjectChanged();
+    _onGeometryChanged();
     return true;
   }
 

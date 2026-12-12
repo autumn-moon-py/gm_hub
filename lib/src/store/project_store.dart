@@ -29,6 +29,7 @@ import 'project_migrator.dart';
 
 part 'project_store_project_ops.dart';
 part 'project_store_node_ops.dart';
+part 'project_store_node_api.dart';
 part 'project_store_runtime_ops.dart';
 part 'project_store_runtime_delegate.dart';
 part 'project_store_tree_ops.dart';
@@ -138,6 +139,8 @@ class ProjectStore extends ChangeNotifier {
   String _outputScaleMode = 'stretch';
   final Map<String, Size> _assetSizeCache = <String, Size>{};
   final Map<String, bool> _assetExistsCache = <String, bool>{};
+  // 文字尺寸测量结果缓存:拖拽/缩放时每帧都会重建渲染列表,避免重复排版
+  final Map<String, Size> _textSizeCache = <String, Size>{};
   List<RenderItem>? _renderListCache;
   int _globalLoadingCount = 0;
   final List<_LayerHistorySnapshot> _layerUndoStack = <_LayerHistorySnapshot>[];
@@ -352,6 +355,17 @@ class ProjectStore extends ChangeNotifier {
     }
   }
 
+  /// 仅几何/外观变化:舞台与变换栏需要刷新,图层树、音频、骰子面板与资源裁剪无需处理。
+  /// 拖拽、滚轮缩放/旋转时每帧都会调用,避免无关面板跟着重建。
+  void _onGeometryChanged() {
+    _onProjectChanged(
+      notifyLayerTree: false,
+      notifyAudio: false,
+      notifyDice: false,
+      pruneAssets: false,
+    );
+  }
+
   void _invalidateDerivedCaches({
     bool renderList = true,
     bool assetExists = false,
@@ -476,18 +490,41 @@ class ProjectStore extends ChangeNotifier {
       _assetSizeCache[path] = fallback;
       return fallback;
     }
+    final size = _readImageSize(file) ?? fallback;
+    _assetSizeCache[path] = size;
+    return size;
+  }
+
+  /// 只解析图片头部读取宽高。
+  /// 这里只需要尺寸,整图解码一张大图就要数百毫秒,缓存失效后会明显卡顿。
+  Size? _readImageSize(File file) {
     try {
-      final decoded = img.decodeImage(file.readAsBytesSync());
-      if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
-        _assetSizeCache[path] = fallback;
-        return fallback;
+      RandomAccessFile? reader;
+      Uint8List head;
+      try {
+        reader = file.openSync();
+        head = reader.readSync(math.min(file.lengthSync(), 512 * 1024));
+      } finally {
+        reader?.closeSync();
       }
-      final size = Size(decoded.width.toDouble(), decoded.height.toDouble());
-      _assetSizeCache[path] = size;
-      return size;
+      final headInfo = img.findDecoderForData(head)?.startDecode(head);
+      if (headInfo != null && headInfo.width > 0 && headInfo.height > 0) {
+        return Size(headInfo.width.toDouble(), headInfo.height.toDouble());
+      }
+      // 头部信息不完整(超长 EXIF 等)时退回整文件解析
+      final bytes = file.readAsBytesSync();
+      final decoder = img.findDecoderForData(bytes);
+      final info = decoder?.startDecode(bytes);
+      if (info != null && info.width > 0 && info.height > 0) {
+        return Size(info.width.toDouble(), info.height.toDouble());
+      }
+      final decoded = img.decodeImage(bytes);
+      if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
+        return null;
+      }
+      return Size(decoded.width.toDouble(), decoded.height.toDouble());
     } catch (_) {
-      _assetSizeCache[path] = fallback;
-      return fallback;
+      return null;
     }
   }
 
@@ -545,6 +582,11 @@ class ProjectStore extends ChangeNotifier {
   Size _resolveTextNodeSize(NodeModel node) {
     final value = (node.text ?? '').trim().isEmpty ? '文字' : node.text!.trim();
     final fontSize = (node.fontSize ?? 34).clamp(8.0, 256.0);
+    final cacheKey = '$fontSize|$value';
+    final cached = _textSizeCache[cacheKey];
+    if (cached != null) {
+      return cached;
+    }
     final style = TextStyle(
       fontSize: fontSize,
       fontWeight: FontWeight.w700,
@@ -557,10 +599,16 @@ class ProjectStore extends ChangeNotifier {
       textDirection: TextDirection.ltr,
     )..layout(maxWidth: double.infinity);
     // Padding must match RenderItemContent: EdgeInsets.fromLTRB(2, 1, 2, 1)
-    return Size(
+    final size = Size(
       (painter.width + 4).clamp(20, 1300),
       (painter.height + 2).clamp(20, 900),
     );
+    painter.dispose();
+    if (_textSizeCache.length >= 512) {
+      _textSizeCache.clear();
+    }
+    _textSizeCache[cacheKey] = size;
+    return size;
   }
 }
 

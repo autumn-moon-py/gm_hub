@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../model/project_model.dart';
 import '../../model/render_item.dart';
+import '../../service/diag/screenshot_service.dart';
 import 'stage/stage_hit_test.dart';
 import 'stage/stage_layer_tile.dart';
 import 'stage/text_layer_editor.dart';
@@ -180,6 +181,7 @@ class StageCanvas extends StatelessWidget {
           final uniformScale = scaleX < scaleY ? scaleX : scaleY;
           final editingId = textEditingIdResolver();
           final stageScene = RepaintBoundary(
+            key: ScreenshotService.instance.stageKey,
             child: _StageCanvasScene(
               renderList: renderList,
               editingId: editingId,
@@ -449,12 +451,13 @@ class _StageCanvasScene extends StatelessWidget {
       clipBehavior: Clip.hardEdge,
       children: [
         for (final item in renderList)
-          if (item.id != editingId)
+          // 隐藏图层直接跳过:避免每帧为不可见图层建控件、解码大图
+          if (item.id != editingId && item.visible)
             Positioned(
               left: item.worldPosition.dx * scaleX,
               top: item.worldPosition.dy * scaleY,
               child: Opacity(
-                opacity: item.visible ? item.opacity : 0,
+                opacity: item.opacity,
                 child: Transform.rotate(
                   angle: item.worldRotation,
                   alignment: Alignment.center,

@@ -368,6 +368,12 @@ extension ProjectStoreProjectOps on ProjectStore {
     }
   }
 
+  /// 保存到指定路径，不弹文件选择器，供外部控制面使用。
+  async_lib.Future<void> saveToPath(String projectFilePath) async {
+    _setProjectFilePath(projectFilePath);
+    await _saveNow();
+  }
+
   async_lib.Future<void> clearProject() async {
     final currentName = _project.name;
     await _stopAudioSession();
@@ -835,7 +841,6 @@ extension ProjectStoreProjectOps on ProjectStore {
         ),
       ),
     );
-    _assetSizeCache.clear();
     _onProjectChanged();
     return true;
   }
@@ -911,7 +916,6 @@ extension ProjectStoreProjectOps on ProjectStore {
       previousSelectedIds: previousSelectedIds,
       previousPrimarySelection: previousPrimarySelection,
     );
-    _assetSizeCache.clear();
     _onProjectChanged();
   }
 

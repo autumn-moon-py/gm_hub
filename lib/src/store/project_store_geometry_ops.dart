@@ -224,7 +224,7 @@ extension ProjectStoreGeometryOps on ProjectStore {
     _project = _project.copyWith(
       root: _mutateNodesLocalOffset(_project.root, localDeltas),
     );
-    _onProjectChanged();
+    _onGeometryChanged();
     return true;
   }
 

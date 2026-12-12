@@ -88,6 +88,29 @@ flutter run -d windows -- --project=D:\path\to\your_project.gmh
 - 若 Inno Setup 缺少简体中文语言文件，项目会优先使用：
   `scripts/Languages/ChineseSimplified.isl`
 
+## AI 调试（MCP / CLI）
+
+应用内置本地 Gateway（`127.0.0.1:45873`），把项目、图层、变换、骰子、音频、房间与截图暴露为 HTTP 接口；
+`tool/` 下两个 Dart 入口，无第三方运行时依赖，靠 `fvm dart` 启动。
+需要应用先启动（Gateway 随主窗口一起拉起）。
+
+```bash
+# CLI：列出全部能力
+fvm dart tool/gmhub_cli.dart list
+# 读全量状态
+fvm dart tool/gmhub_cli.dart state --full --pretty
+# 建图层并改变换
+fvm dart tool/gmhub_cli.dart call layer.addText --text "雨夜" --parentId group_1
+fvm dart tool/gmhub_cli.dart call transform.set --id text_1 --x 300 --y 200 --rotationDegrees 12
+# 截图
+fvm dart tool/gmhub_cli.dart shot stage
+
+# MCP：打印客户端配置片段
+fvm dart tool/gmhub_cli.dart mcp-config
+```
+
+设计、工具清单与进度见 `docs/MCP_CLI_PLAN.md`。
+
 ## 代码分析（Windows）
 
 推荐：

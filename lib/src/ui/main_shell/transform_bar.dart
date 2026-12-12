@@ -15,11 +15,9 @@ class TransformBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 只依赖选择状态:工具栏不展示坐标/尺寸,无需跟随每帧几何变化重建
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        facade.transformListenable,
-        facade.selectionListenable,
-      ]),
+      listenable: facade.selectionListenable,
       builder: (context, child) {
         final selectedCount =
             facade.selectedIds.where((id) => id != 'root').length;

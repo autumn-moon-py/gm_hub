@@ -6,6 +6,8 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../service/diag/event_log.dart';
+
 class GlobalExceptionHandler {
   GlobalExceptionHandler({
     required this.navigatorKey,
@@ -68,6 +70,12 @@ class GlobalExceptionHandler {
       source: source,
     );
     debugPrint(report);
+    EventLog.instance.error(
+      error.toString(),
+      source: source,
+      stack: stackTrace.toString(),
+      extra: {'window': windowLabel},
+    );
     _pendingReport = report;
     _scheduleShowPending();
   }

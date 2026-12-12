@@ -106,18 +106,15 @@ class ProjectFileService {
     Map<String, List<int>> assetBytes,
   ) async {
     final zipSw = Stopwatch()..start();
-    final bytes = await ProjectArchiveService.buildBytesInIsolate(
+    await ProjectArchiveService.writeToFileInIsolate(
+      filePath: projectFilePath,
       model: project,
       assetMap: assetBytes,
     );
     debugPrint(
-      '[保存耗时] ZIP 打包: ${zipSw.elapsedMilliseconds}ms '
-      '(产物 ${bytes.length ~/ 1024}KB, 资源数: ${assetBytes.length})',
+      '[保存耗时] ZIP 流式写盘: ${zipSw.elapsedMilliseconds}ms '
+      '(资源数: ${assetBytes.length})',
     );
-    final writeSw = Stopwatch()..start();
-    final file = File(projectFilePath);
-    await file.writeAsBytes(bytes, flush: true);
-    debugPrint('[保存耗时] 写盘(flush): ${writeSw.elapsedMilliseconds}ms');
   }
 
   void saveProjectSync(

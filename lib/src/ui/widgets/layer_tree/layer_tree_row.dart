@@ -284,9 +284,12 @@ class _SelectionAwareLayerTreeRowShell extends StatefulWidget {
 
 class _SelectionAwareLayerTreeRowShellState
     extends State<_SelectionAwareLayerTreeRowShell> {
+  static const Duration _doubleTapWindow = Duration(milliseconds: 300);
+
   late bool _selected;
   late bool _primarySelected;
   late Listenable _nodeSelectionListenable;
+  DateTime? _lastTapAt;
 
   @override
   void initState() {
@@ -335,6 +338,25 @@ class _SelectionAwareLayerTreeRowShellState
     _primarySelected = widget.facade.selection == widget.nodeId;
   }
 
+  /// 自行判定双击,避免 InkWell 的双击识别器把单击回调延迟到双击超时(300ms)之后。
+  void _handleTap() {
+    // 带修饰键时只做多选/连选,不参与双击判定
+    if (isToggleSelectionPressed() || isRangeSelectionPressed()) {
+      _lastTapAt = null;
+      widget.onTap();
+      return;
+    }
+    final now = DateTime.now();
+    final lastTapAt = _lastTapAt;
+    _lastTapAt = now;
+    if (lastTapAt != null && now.difference(lastTapAt) <= _doubleTapWindow) {
+      _lastTapAt = null;
+      widget.onDoubleTap();
+      return;
+    }
+    widget.onTap();
+  }
+
   @override
   Widget build(BuildContext context) {
     final rowColor = widget.hovering
@@ -354,8 +376,7 @@ class _SelectionAwareLayerTreeRowShellState
     final leftBorderWidth =
         (widget.dropIntoGroup || _primarySelected || _selected) ? 3.0 : 0.0;
     return InkWell(
-      onTap: widget.onTap,
-      onDoubleTap: widget.onDoubleTap,
+      onTap: _handleTap,
       onSecondaryTapDown: widget.onSecondaryTapDown,
       child: Container(
         decoration: BoxDecoration(

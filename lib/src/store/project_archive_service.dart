@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 
 import '../model/project_model.dart';
 
@@ -106,6 +107,25 @@ class ProjectArchiveService {
     return utf8.encode(const JsonEncoder.withIndent('  ').convert(manifest));
   }
 
+  // 生成 project.json 的字节内容
+  static String _encodeProjectJson(ProjectModel model) {
+    return const JsonEncoder.withIndent('  ').convert(<String, dynamic>{
+      'version': model.version,
+      'formatVersion': model.formatVersion,
+      'name': model.name,
+      'canvas': {
+        'width': model.canvas.width,
+        'height': model.canvas.height,
+      },
+      'root': model.root.toJson(),
+      'audio': {
+        'tracks': model.tracks.map((e) => e.toJson()).toList(),
+        'state': model.audioState.toJson(),
+      },
+      'uiState': model.uiState.toJson(),
+    });
+  }
+
   // 同步构建 .gmh(ZIP)的字节内容:manifest + project.json + assets/*
   static List<int> buildBytes({
     required ProjectModel model,
@@ -121,23 +141,7 @@ class ProjectArchiveService {
       manifestBytes,
     ));
 
-    final projectJson = const JsonEncoder.withIndent('  ')
-        .convert(<String, dynamic>{
-      'version': model.version,
-      'formatVersion': model.formatVersion,
-      'name': model.name,
-      'canvas': {
-        'width': model.canvas.width,
-        'height': model.canvas.height,
-      },
-      'root': model.root.toJson(),
-      'audio': {
-        'tracks': model.tracks.map((e) => e.toJson()).toList(),
-        'state': model.audioState.toJson(),
-      },
-      'uiState': model.uiState.toJson(),
-    });
-    final projectBytes = utf8.encode(projectJson);
+    final projectBytes = utf8.encode(_encodeProjectJson(model));
     archive.addFile(ArchiveFile(
       'project.json',
       projectBytes.length,
@@ -159,21 +163,62 @@ class ProjectArchiveService {
     return encoded;
   }
 
-  // 在 isolate 中构建 ZIP 字节,避免大资源压缩阻塞 UI。
-  // 注意:闭包必须在静态方法内创建且只捕获纯数据参数,
-  // 否则会连带捕获调用方实例(如 ProjectStore 内的 AudioPlayer)导致跨 isolate 发送失败。
-  static Future<List<int>> buildBytesInIsolate({
+  // 在 isolate 内流式写出 .gmh:
+  // 1. 资源直接写进文件,不再把整包字节回传主 isolate,内存峰值只有原来的三分之一;
+  // 2. 先写临时文件再改名,写入中途失败不会破坏原项目文件。
+  // 注意:闭包同样只捕获纯数据参数。
+  static Future<void> writeToFileInIsolate({
+    required String filePath,
     required ProjectModel model,
     required Map<String, List<int>> assetMap,
     String toolVersion = kToolVersion,
   }) {
-    return Isolate.run(
-      () => buildBytes(
-        model: model,
-        assetMap: assetMap,
-        toolVersion: toolVersion,
-      ),
-    );
+    return Isolate.run(() {
+      final tempFile = File('$filePath.saving');
+      try {
+        final encoder = ZipFileEncoder();
+        encoder.create(tempFile.path);
+        try {
+          final manifestBytes = _encodeManifest(toolVersion: toolVersion);
+          encoder.addArchiveFile(ArchiveFile(
+            'manifest.json',
+            manifestBytes.length,
+            manifestBytes,
+          ));
+          final projectBytes = utf8.encode(_encodeProjectJson(model));
+          encoder.addArchiveFile(ArchiveFile(
+            'project.json',
+            projectBytes.length,
+            projectBytes,
+          ));
+          assetMap.forEach((name, bytes) {
+            encoder.addArchiveFile(
+              ArchiveFile(name, bytes.length, bytes)
+                ..compression = CompressionType.none,
+            );
+          });
+        } finally {
+          encoder.closeSync();
+        }
+        _flushFileToDisk(tempFile.path);
+        tempFile.renameSync(filePath);
+      } catch (_) {
+        if (tempFile.existsSync()) {
+          tempFile.deleteSync();
+        }
+        rethrow;
+      }
+    });
+  }
+
+  static void _flushFileToDisk(String path) {
+    RandomAccessFile? reader;
+    try {
+      reader = File(path).openSync(mode: FileMode.append);
+      reader.flushSync();
+    } finally {
+      reader?.closeSync();
+    }
   }
 
   // 同步写出 .gmh 文件到磁盘,自动创建父目录

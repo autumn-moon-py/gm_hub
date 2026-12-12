@@ -19,8 +19,15 @@ class RightSidebarPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 笔记编辑器(TextField)构建较重,缓存实例避免图层树刷新时连带重建
+    final notesSection = _SidebarSection(
+      title: '笔记区',
+      onToggle: facade.toggleNotesPanelCollapsed,
+      child: _NotesEditor(facade: facade),
+    );
     return ListenableBuilder(
       listenable: facade.treeListenable,
+      child: notesSection,
       builder: (context, child) {
         final notesCollapsed = facade.notesPanelCollapsed;
         final treeCollapsed = facade.layerTreePanelCollapsed;
@@ -32,11 +39,7 @@ class RightSidebarPanel extends StatelessWidget {
             children: [
               if (!notesCollapsed)
                 Expanded(
-                  child: _SidebarSection(
-                    title: '笔记区',
-                    onToggle: facade.toggleNotesPanelCollapsed,
-                    child: _NotesEditor(facade: facade),
-                  ),
+                  child: child!,
                 ),
               if (notesCollapsed)
                 _SidebarCollapsedSection(
