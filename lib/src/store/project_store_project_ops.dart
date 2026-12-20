@@ -212,6 +212,7 @@ extension ProjectStoreProjectOps on ProjectStore {
       _refreshIdSeedFromProject();
       _restoreStoredUiState();
       _markLatestProjectJsonDirty();
+      _cancelAutoSave();
       await _applyAudioStateToPlayer();
       _notifyStoreListeners();
       final currentTrackId = _project.audioState.currentTrackId;
@@ -256,6 +257,7 @@ extension ProjectStoreProjectOps on ProjectStore {
     _selectedIds.clear();
     _resetRuntimeUiState();
     _markLatestProjectJsonDirty();
+    _cancelAutoSave();
     await _applyAudioStateToPlayer();
     _notifyStoreListeners();
     final currentTrackId = _project.audioState.currentTrackId;

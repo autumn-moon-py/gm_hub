@@ -7,7 +7,9 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
 
+import '../../model/project_model.dart';
 import '../../output/sync_render_payload.dart';
 import '../../store/project_store.dart';
 import 'room_config.dart';
@@ -16,10 +18,12 @@ enum RoomConnectionStatus { disconnected, connecting, connected }
 
 /// 把 gm_hub 的当前画面发布到会话台房间。
 ///
-/// 只做手动发布：上传新增素材 -> 改写 assetUrl -> 发 stage:publish。
+/// 画面变化后默认自动发布，也可手动触发：上传新增素材 -> 改写 assetUrl -> 发 stage:publish。
 class RoomSession extends ChangeNotifier {
   RoomSession({required this.store}) {
     store.addListener(_onStoreChanged);
+    store.audioListenable.addListener(_onAudioChanged);
+    store.notesListenable.addListener(_onNotesChanged);
   }
 
   final ProjectStore store;
@@ -62,31 +66,64 @@ class RoomSession extends ChangeNotifier {
 
   final HttpClient _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8);
-  final Set<String> _uploadedHashes = <String>{};
+  final Map<String, int> _uploadedAssets = <String, int>{};
   final Map<String, String> _hashByPath = <String, String>{};
   Timer? _publishDebounce;
   bool _publishQueued = false;
   String _lastSignature = '';
+  Timer? _audioDebounce;
+  Timer? _audioSyncTimer;
+  bool _audioSyncBusy = false;
+  bool _audioSyncQueued = false;
+  String _lastAudioSignature = '';
+  Timer? _notesDebounce;
+  String _lastNotesText = '';
+  bool _notesSyncReady = false;
+  bool _applyingRemoteNotes = false;
+  bool _localNotesDirty = false;
+  final Map<String, Future<String?>> _audioAssetTasks =
+      <String, Future<String?>>{};
+  final Map<String, String> _preloadedAudio = <String, String>{};
 
   static const int _maxFlowMessages = 60;
   static const int _maxFlowTextLength = 500;
 
+  /// R2 生命周期为 30 天过期，本地上传记录提前 5 天失效，到期后重新上传刷新对象时间
+  static const Duration _uploadCacheTtl = Duration(days: 25);
+
   String get _base => _config.server.replaceAll(RegExp(r'/+$'), '');
 
-  String get playerUrl {
-    if (_config.roomId.isEmpty || _config.playerToken.isEmpty) {
+  String get playerUrl => _pageUrl(_config.playerToken, '玩家');
+
+  String get gmUrl => _pageUrl(_config.gmToken, 'GM');
+
+  String _pageUrl(String token, String name) {
+    if (_config.roomId.isEmpty || token.isEmpty) {
       return '';
     }
-    final webBase = _config.webBase.replaceAll(RegExp(r'/+$'), '');
-    final name = Uri.encodeQueryComponent('玩家');
-    return '$webBase/r/${_config.roomId}?token=${_config.playerToken}&name=$name';
+    final encodedToken = Uri.encodeQueryComponent(token);
+    final encodedName = Uri.encodeQueryComponent(name);
+    return '$_base/r/${_config.roomId}?token=$encodedToken&name=$encodedName';
   }
 
   Future<void> loadConfig() async {
     _config = await RoomConfig.load();
-    _uploadedHashes
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final fresh = <String, int>{};
+    _config.uploadedAssets.forEach((hash, uploadedAt) {
+      if (now - uploadedAt <= _uploadCacheTtl.inMilliseconds) {
+        fresh[hash] = uploadedAt;
+      }
+    });
+    _uploadedAssets
       ..clear()
-      ..addAll(_config.uploadedHashes);
+      ..addAll(fresh);
+    if (fresh.length != _config.uploadedAssets.length) {
+      _config = _config.copyWith(
+        uploadedAssets: Map<String, int>.of(_uploadedAssets),
+      );
+      await _config.save();
+    }
     _hashByPath
       ..clear()
       ..addAll(_config.assetHashes);
@@ -95,39 +132,48 @@ class RoomSession extends ChangeNotifier {
 
   Future<void> updateConfig(RoomConfig config) async {
     if (config.roomId != _config.roomId) {
-      _uploadedHashes.clear();
+      _uploadedAssets.clear();
       _hashByPath.clear();
+      _preloadedAudio.clear();
+      _audioAssetTasks.clear();
       _lastSignature = '';
+      _lastAudioSignature = '';
     }
     _config = config.copyWith(
-      uploadedHashes: _uploadedHashes.toList(),
+      uploadedAssets: Map<String, int>.of(_uploadedAssets),
       assetHashes: Map<String, String>.of(_hashByPath),
     );
     await _config.save();
     _notify();
   }
 
-  Future<void> createRoom() async {
+  /// 新建房间；[requestedRoomId] 非空时请求服务端使用该房间号。
+  Future<void> createRoom({String requestedRoomId = ''}) async {
     if (_busy) return;
     _busy = true;
     _message = '建房中';
     _notify();
     try {
       final request = await _http.postUrl(Uri.parse('$_base/api/rooms'));
+      final customRoomId = requestedRoomId.trim();
+      if (customRoomId.isNotEmpty) {
+        request.headers.contentType = ContentType.json;
+        request.write(jsonEncode({'roomId': customRoomId}));
+      }
       final response = await request.close();
       final text = await response.transform(utf8.decoder).join();
       final data = jsonDecode(text) as Map<String, dynamic>;
       if (data['ok'] != true) {
         throw HttpException(data['error']?.toString() ?? '建房失败');
       }
-      _uploadedHashes.clear();
+      _uploadedAssets.clear();
       _hashByPath.clear();
       _lastSignature = '';
       _config = _config.copyWith(
         roomId: data['roomId'] as String,
         gmToken: data['gmToken'] as String,
         playerToken: data['playerToken'] as String,
-        uploadedHashes: const <String>[],
+        uploadedAssets: const <String, int>{},
         assetHashes: const <String, String>{},
       );
       await _config.save();
@@ -142,8 +188,9 @@ class RoomSession extends ChangeNotifier {
 
   Future<void> connect() async {
     await disconnect();
+    _notesSyncReady = false;
     if (!_config.ready) {
-      _message = '请先填写服务地址、房间号与 GM 凭证';
+      _message = '请先新建房间，或确认服务地址与房间号';
       _notify();
       return;
     }
@@ -154,9 +201,9 @@ class RoomSession extends ChangeNotifier {
 
     try {
       final wsBase = _base.replaceFirst(RegExp('^http'), 'ws');
-      final uri = Uri.parse('$wsBase/ws').replace(
-        queryParameters: {'room': _config.roomId},
-      );
+      final uri = Uri.parse(
+        '$wsBase/ws',
+      ).replace(queryParameters: {'room': _config.roomId});
       final socket = await WebSocket.connect(uri.toString());
       _socket = socket;
 
@@ -190,6 +237,7 @@ class RoomSession extends ChangeNotifier {
         onTimeout: () => throw TimeoutException('连接超时'),
       );
       debugPrint('[会话台] 已连接 ${_config.roomId}');
+      _startAudioSync();
     } catch (e) {
       _message = '连接失败：$e';
       _status = RoomConnectionStatus.disconnected;
@@ -200,6 +248,14 @@ class RoomSession extends ChangeNotifier {
   Future<void> disconnect() async {
     _heartbeat?.cancel();
     _heartbeat = null;
+    _audioDebounce?.cancel();
+    _audioDebounce = null;
+    _audioSyncTimer?.cancel();
+    _audioSyncTimer = null;
+    _lastAudioSignature = '';
+    _notesDebounce?.cancel();
+    _notesDebounce = null;
+    _notesSyncReady = false;
     final socket = _socket;
     _socket = null;
     _ready = null;
@@ -219,7 +275,7 @@ class RoomSession extends ChangeNotifier {
     _characters = characters;
     _message = '角色卡 ${characters.length} 人';
     _notify();
-    if (_config.autoPublish && _status == RoomConnectionStatus.connected) {
+    if (_status == RoomConnectionStatus.connected) {
       unawaited(publishCharacters());
     }
   }
@@ -245,9 +301,7 @@ class RoomSession extends ChangeNotifier {
     if (socket == null || _status != RoomConnectionStatus.connected) {
       return;
     }
-    socket.add(
-      jsonEncode({'t': 'characters', 'characters': _characters}),
-    );
+    socket.add(jsonEncode({'t': 'characters', 'characters': _characters}));
     _message = '已同步角色卡 ${_characters.length} 人';
     _notify();
   }
@@ -276,6 +330,12 @@ class RoomSession extends ChangeNotifier {
       final payload = SyncRenderPayload.fromStore(store).toMap();
       final render = payload['render'] as List<dynamic>? ?? const [];
       final items = <Map<String, dynamic>>[];
+      final hashById = <String, String>{};
+      final itemById = <String, Map<String, dynamic>>{};
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _uploadedAssets.removeWhere(
+        (_, uploadedAt) => now - uploadedAt > _uploadCacheTtl.inMilliseconds,
+      );
       var uploadIndex = 0;
 
       for (final raw in render) {
@@ -283,20 +343,28 @@ class RoomSession extends ChangeNotifier {
         final item = Map<String, dynamic>.from(raw);
         final absolutePath = item.remove('assetAbsolutePath') as String?;
         item.remove('assetPath');
+        final itemId = item['id']?.toString() ?? '';
+        if (itemId.isNotEmpty) {
+          itemById[itemId] = item;
+        }
 
         if (item['type'] == 'image' && absolutePath != null) {
           final prepared = await _prepareImage(item, absolutePath);
           if (prepared == null) {
             item['assetUrl'] = null;
           } else {
-            if (!_uploadedHashes.contains(prepared.hash)) {
+            if (!_uploadedAssets.containsKey(prepared.hash)) {
               uploadIndex += 1;
               _message = '上传素材 $uploadIndex';
               _notify();
               await _uploadPrepared(prepared);
-              _uploadedHashes.add(prepared.hash);
+              _uploadedAssets[prepared.hash] =
+                  DateTime.now().millisecondsSinceEpoch;
             }
             item['assetUrl'] = _assetUrlFor(prepared.hash);
+            if (itemId.isNotEmpty) {
+              hashById[itemId] = prepared.hash;
+            }
           }
         } else {
           item['assetUrl'] = null;
@@ -309,9 +377,21 @@ class RoomSession extends ChangeNotifier {
         'outputScaleMode': payload['outputScaleMode'],
         'flowMessages': _flowForPublish(payload['flowMessages']),
         'items': items,
+        'name': store.project.name,
+        'layers': _layerTreeForPublish(itemById, hashById),
+        'collapsedLayerGroups': store.project.uiState.collapsedGroupIds,
+        'audio': _audioForPublish(),
       };
       final signature = jsonEncode(stage);
       if (signature == _lastSignature) {
+        // 过期素材可能已重新上传，即使画面没变也要落盘上传记录
+        if (uploadIndex > 0) {
+          _config = _config.copyWith(
+            uploadedAssets: Map<String, int>.of(_uploadedAssets),
+            assetHashes: Map<String, String>.of(_hashByPath),
+          );
+          await _config.save();
+        }
         _message = '画面无变化';
         return;
       }
@@ -322,7 +402,7 @@ class RoomSession extends ChangeNotifier {
       debugPrint('[会话台] 已发送 stage: ${items.length} 项');
 
       _config = _config.copyWith(
-        uploadedHashes: _uploadedHashes.toList(),
+        uploadedAssets: Map<String, int>.of(_uploadedAssets),
         assetHashes: Map<String, String>.of(_hashByPath),
       );
       await _config.save();
@@ -337,6 +417,106 @@ class RoomSession extends ChangeNotifier {
         unawaited(publishCurrentStage(auto: true));
       }
     }
+  }
+
+  /// BGM 曲目清单：同步源文件名与已知 hash，供会话台与网页侧展示和跟随
+  Map<String, dynamic> _audioForPublish() {
+    final audioState = store.project.audioState;
+    final tracks = store.project.tracks
+        .map((track) {
+          final assetName = track.asset.trim().isEmpty
+              ? ''
+              : p.basename(track.asset);
+          final hash = _cachedAudioHashFor(track.asset);
+          return <String, dynamic>{
+            'id': track.id,
+            'name': track.name,
+            if (track.tags.isNotEmpty) 'tags': track.tags,
+            if (assetName.isNotEmpty) 'asset': assetName,
+            if (hash != null && hash.isNotEmpty) 'assetHash': hash,
+            'synced': true,
+          };
+        })
+        .toList(growable: false);
+    return {
+      'tracks': tracks,
+      'currentTrackId': audioState.currentTrackId,
+      'loop': audioState.loop,
+      'volume': audioState.volume,
+    };
+  }
+
+  String? _cachedAudioHashFor(String sourcePath) {
+    final path = sourcePath.trim();
+    if (path.isEmpty) return null;
+    final prefix = '$path|';
+    for (final entry in _hashByPath.entries) {
+      if (entry.key.startsWith(prefix)) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
+  /// 随剧情快照一起上报图层树，供会话台右侧图层面板直接接管
+  List<Map<String, dynamic>> _layerTreeForPublish(
+    Map<String, Map<String, dynamic>> itemById,
+    Map<String, String> hashById,
+  ) {
+    final root = store.project.root;
+    final nodes = root.isGroup ? root.children : <NodeModel>[root];
+    return nodes
+        .map((node) => _serializeLayerNode(node, itemById, hashById))
+        .toList(growable: false);
+  }
+
+  Map<String, dynamic> _serializeLayerNode(
+    NodeModel node,
+    Map<String, Map<String, dynamic>> itemById,
+    Map<String, String> hashById,
+  ) {
+    final map = <String, dynamic>{
+      'id': node.id,
+      'type': node.type.name,
+      'name': node.name,
+      'visible': node.visible,
+      'locked': node.locked,
+      'opacity': node.opacity,
+      'transform': node.transform.toJson(),
+    };
+    if (node.isGroup) {
+      map['children'] = node.children
+          .map((child) => _serializeLayerNode(child, itemById, hashById))
+          .toList(growable: false);
+      return map;
+    }
+    if (node.type == NodeType.image) {
+      final hash = hashById[node.id];
+      if (hash != null) {
+        map['assetHash'] = hash;
+      }
+      final item = itemById[node.id];
+      final baseWidth = (item?['baseWidth'] as num?)?.toDouble();
+      final baseHeight = (item?['baseHeight'] as num?)?.toDouble();
+      if (baseWidth != null && baseWidth > 0) {
+        map['width'] = baseWidth;
+      }
+      if (baseHeight != null && baseHeight > 0) {
+        map['height'] = baseHeight;
+      }
+      if (node.stretchToFill) {
+        map['stretchToFill'] = true;
+      }
+      return map;
+    }
+    map['text'] = node.text ?? '';
+    if (node.fontSize != null) {
+      map['fontSize'] = node.fontSize;
+    }
+    if (node.textColorValue != null) {
+      map['textColorValue'] = node.textColorValue;
+    }
+    return map;
   }
 
   /// 飘字只取最近一段，并截断超长文本，避免整帧快照被聊天记录撑爆。
@@ -385,7 +565,7 @@ class RoomSession extends ChangeNotifier {
     final key =
         '$absolutePath|${stat.size}|${stat.modified.millisecondsSinceEpoch}|${targetWidth}x$targetHeight|v2';
     final cachedHash = _hashByPath[key];
-    if (cachedHash != null && _uploadedHashes.contains(cachedHash)) {
+    if (cachedHash != null && _uploadedAssets.containsKey(cachedHash)) {
       return _PreparedAsset(
         hash: cachedHash,
         bytes: null,
@@ -420,16 +600,24 @@ class RoomSession extends ChangeNotifier {
   }
 
   Future<void> _uploadPrepared(_PreparedAsset asset) async {
+    await _uploadAssetBytes(asset.hash, asset.bytes!, asset.contentType);
+  }
+
+  Future<void> _uploadAssetBytes(
+    String hash,
+    Uint8List bytes,
+    ContentType contentType,
+  ) async {
     final request = await _http.putUrl(
-      Uri.parse('$_base/asset/${_config.roomId}/${asset.hash}'),
+      Uri.parse('$_base/asset/${_config.roomId}/$hash'),
     );
     request.headers.set('x-gm-token', _config.gmToken);
-    request.headers.contentType = asset.contentType;
-    request.add(asset.bytes!);
+    request.headers.contentType = contentType;
+    request.add(bytes);
     final response = await request.close();
     await response.drain<void>();
     debugPrint(
-      '[会话台] 素材 ${asset.hash} ${asset.bytes!.length ~/ 1024}KB -> ${response.statusCode}',
+      '[会话台] 素材 $hash ${bytes.length ~/ 1024}KB -> ${response.statusCode}',
     );
     if (response.statusCode != HttpStatus.ok) {
       throw HttpException('素材上传失败(${response.statusCode})');
@@ -444,13 +632,301 @@ class RoomSession extends ChangeNotifier {
   }
 
   void _onStoreChanged() {
-    if (!_config.autoPublish) return;
     if (_status != RoomConnectionStatus.connected) return;
     _publishDebounce?.cancel();
     _publishDebounce = Timer(const Duration(milliseconds: 250), () {
       _publishDebounce = null;
       unawaited(publishCurrentStage(auto: true));
     });
+  }
+
+  /// 备注双向同步：网页端修改写入房间，gm_hub 收到后更新本地备注区；
+  /// gm_hub 本地修改也会去抖回传房间，保存到项目文件。
+  void _onNotesChanged() {
+    if (_applyingRemoteNotes) return;
+    final text = store.notesText;
+    if (_lastNotesText == text) return;
+    _lastNotesText = text;
+    _localNotesDirty = true;
+    if (!_notesSyncReady) return;
+    _notesDebounce?.cancel();
+    _notesDebounce = Timer(const Duration(milliseconds: 280), () {
+      _notesDebounce = null;
+      _sendNotes(_lastNotesText);
+    });
+  }
+
+  void _handleRemoteNotes(Map<String, dynamic> message) {
+    final text = message['text']?.toString() ?? '';
+    final updatedAt = (message['updatedAt'] as num?)?.toInt() ?? 0;
+    _notesSyncReady = true;
+    if (_localNotesDirty && store.notesText != text) {
+      // 离线期间在 gm_hub 改过备注时，以本地最新输入为准回传
+      _sendNotes(store.notesText);
+      _notify();
+      return;
+    }
+    if (text.isEmpty && updatedAt == 0 && store.notesText.trim().isNotEmpty) {
+      // 房间还没保存过备注，把项目里已有的备注推到房间
+      _sendNotes(store.notesText);
+      _notify();
+      return;
+    }
+    if (text != store.notesText) {
+      _applyingRemoteNotes = true;
+      try {
+        store.updateNotesText(text);
+      } finally {
+        _applyingRemoteNotes = false;
+      }
+    }
+    _lastNotesText = text;
+    _localNotesDirty = false;
+    _notify();
+  }
+
+  void _sendNotes(String text) {
+    final socket = _socket;
+    if (socket == null ||
+        _status != RoomConnectionStatus.connected ||
+        socket.readyState != WebSocket.open) {
+      return;
+    }
+    socket.add(jsonEncode({'t': 'notes:set', 'text': text}));
+    _localNotesDirty = false;
+  }
+
+  /// 音频状态变化时去抖同步；曲目与播放参数没变的通知直接跳过
+  void _onAudioChanged() {
+    if (_status != RoomConnectionStatus.connected) return;
+    final audio = store.project.audioState;
+    final signature =
+        '${audio.currentTrackId ?? ''}|${audio.isPlaying}|${audio.loop}|${audio.volume.toStringAsFixed(3)}';
+    if (signature == _lastAudioSignature) return;
+    _lastAudioSignature = signature;
+    _audioDebounce?.cancel();
+    _audioDebounce = Timer(const Duration(milliseconds: 150), () {
+      _audioDebounce = null;
+      unawaited(_pushAudioState());
+    });
+  }
+
+  void _startAudioSync() {
+    _audioSyncTimer?.cancel();
+    _audioDebounce?.cancel();
+    _audioDebounce = null;
+    _lastAudioSignature = '';
+    unawaited(_pushAudioState());
+    _audioSyncTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (_status != RoomConnectionStatus.connected) return;
+      if (!store.project.audioState.isPlaying) return;
+      unawaited(_pushAudioState());
+    });
+  }
+
+  /// 把当前 BGM 曲目压缩上传到 R2，并把播放状态同步给房间里的玩家端
+  Future<void> _pushAudioState() async {
+    if (_audioSyncBusy) {
+      _audioSyncQueued = true;
+      return;
+    }
+    if (_status != RoomConnectionStatus.connected) return;
+    final socket = _socket;
+    if (socket == null || socket.readyState != WebSocket.open) return;
+    _audioSyncBusy = true;
+    try {
+      final audio = store.project.audioState;
+      AudioTrackModel? track;
+      for (final item in store.project.tracks) {
+        if (item.id == audio.currentTrackId) {
+          track = item;
+          break;
+        }
+      }
+      var assetHash = '';
+      if (track != null && track.asset.trim().isNotEmpty) {
+        assetHash = await _ensureAudioAsset(track.asset) ?? '';
+      }
+
+      // 压缩上传期间可能已经切歌，按最新状态重新对齐资源
+      final latestAudio = store.project.audioState;
+      AudioTrackModel? latestTrack;
+      for (final item in store.project.tracks) {
+        if (item.id == latestAudio.currentTrackId) {
+          latestTrack = item;
+          break;
+        }
+      }
+      if (latestTrack != null && latestTrack.id != track?.id) {
+        assetHash = latestTrack.asset.trim().isEmpty
+            ? ''
+            : (await _ensureAudioAsset(latestTrack.asset) ?? '');
+      }
+      final position = await store.getAudioPosition();
+      final preload = <Map<String, String>>[];
+      for (final entry in _preloadedAudio.entries) {
+        if (entry.key == assetHash) continue;
+        preload.add({'assetHash': entry.key, 'name': entry.value});
+        if (preload.length >= 2) break;
+      }
+      final payload = <String, dynamic>{
+        't': 'audio:state',
+        'trackId': latestTrack?.id ?? latestAudio.currentTrackId ?? '',
+        'name': latestTrack?.name ?? '',
+        'assetHash': assetHash,
+        'playing': latestAudio.isPlaying,
+        'positionMs': position.inMilliseconds,
+        'loop': latestAudio.loop,
+        'volume': latestAudio.volume,
+        'preload': preload,
+      };
+      _lastAudioSignature =
+          '${payload['trackId']}|${latestAudio.isPlaying}|${latestAudio.loop}|${latestAudio.volume.toStringAsFixed(3)}';
+      final current = _socket;
+      if (current == null ||
+          current.readyState != WebSocket.open ||
+          _status != RoomConnectionStatus.connected) {
+        return;
+      }
+      current.add(jsonEncode(payload));
+      debugPrint(
+        '[会话台] BGM ${payload['name']} ${latestAudio.isPlaying ? '播放' : '暂停'} '
+        '${position.inMilliseconds}ms hash=${assetHash.isEmpty ? '-' : assetHash.substring(0, 8)}',
+      );
+
+      // 后台预热下一首，完成后随下一次状态同步带给玩家端静默缓存
+      final activeTrack = latestTrack;
+      if (activeTrack != null && latestAudio.isPlaying) {
+        final tracks = store.project.tracks;
+        final index = tracks.indexWhere((item) => item.id == activeTrack.id);
+        if (index >= 0 && tracks.length > 1) {
+          final next = tracks[(index + 1) % tracks.length];
+          if (next.id != activeTrack.id && next.asset.trim().isNotEmpty) {
+            unawaited(_preloadTrack(next));
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[会话台] BGM 状态同步失败: $e');
+    } finally {
+      _audioSyncBusy = false;
+      if (_audioSyncQueued) {
+        _audioSyncQueued = false;
+        unawaited(_pushAudioState());
+      }
+    }
+  }
+
+  Future<void> _preloadTrack(AudioTrackModel track) async {
+    try {
+      final hash = await _ensureAudioAsset(track.asset);
+      if (hash == null || hash.isEmpty) return;
+      if (!_preloadedAudio.containsKey(hash)) {
+        if (_preloadedAudio.length >= 2) {
+          _preloadedAudio.remove(_preloadedAudio.keys.first);
+        }
+        _preloadedAudio[hash] = track.name;
+      }
+    } catch (_) {
+      // 预热失败不影响当前播放
+    }
+  }
+
+  Future<String?> _ensureAudioAsset(String sourcePath) async {
+    final path = sourcePath.trim();
+    if (path.isEmpty) return null;
+    final pending = _audioAssetTasks[path];
+    if (pending != null) return pending;
+    final task = _prepareAndUploadAudio(path);
+    _audioAssetTasks[path] = task;
+    try {
+      return await task;
+    } finally {
+      _audioAssetTasks.remove(path);
+    }
+  }
+
+  Future<String?> _prepareAndUploadAudio(String sourcePath) async {
+    final file = File(sourcePath);
+    if (!file.existsSync()) return null;
+    final stat = file.statSync();
+    final key =
+        '$sourcePath|${stat.size}|${stat.modified.millisecondsSinceEpoch}|audio-mp3-128-v1';
+    final cachedHash = _hashByPath[key];
+    if (cachedHash != null && _uploadedAssets.containsKey(cachedHash)) {
+      return cachedHash;
+    }
+    final compressed = await _compressAudioToMp3(sourcePath);
+    final bytes = compressed ?? await file.readAsBytes();
+    if (bytes.isEmpty) return null;
+    final hash = sha256.convert(bytes).toString();
+    final contentType = compressed != null
+        ? ContentType('audio', 'mpeg')
+        : _audioContentType(sourcePath);
+    if (!_uploadedAssets.containsKey(hash)) {
+      await _uploadAssetBytes(hash, bytes, contentType);
+      _uploadedAssets[hash] = DateTime.now().millisecondsSinceEpoch;
+    }
+    _hashByPath[key] = hash;
+    _config = _config.copyWith(
+      uploadedAssets: Map<String, int>.of(_uploadedAssets),
+      assetHashes: Map<String, String>.of(_hashByPath),
+    );
+    await _config.save();
+    return hash;
+  }
+
+  Future<Uint8List?> _compressAudioToMp3(String sourcePath) async {
+    Directory? tempDir;
+    try {
+      tempDir = await Directory.systemTemp.createTemp('gmhub_bgm_');
+      final outputPath = p.join(tempDir.path, 'track.mp3');
+      final result = await Process.run('ffmpeg', [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        sourcePath,
+        '-vn',
+        '-map_metadata',
+        '-1',
+        '-ac',
+        '2',
+        '-ar',
+        '44100',
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '128k',
+        outputPath,
+      ]).timeout(const Duration(seconds: 120));
+      if (result.exitCode != 0) return null;
+      final output = File(outputPath);
+      if (!output.existsSync()) return null;
+      final bytes = await output.readAsBytes();
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    } finally {
+      if (tempDir != null) {
+        try {
+          await tempDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+  }
+
+  ContentType _audioContentType(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.wav')) return ContentType('audio', 'wav');
+    if (lower.endsWith('.m4a')) return ContentType('audio', 'mp4');
+    if (lower.endsWith('.aac')) return ContentType('audio', 'aac');
+    if (lower.endsWith('.ogg') || lower.endsWith('.opus')) {
+      return ContentType('audio', 'ogg');
+    }
+    if (lower.endsWith('.flac')) return ContentType('audio', 'flac');
+    return ContentType('audio', 'mpeg');
   }
 
   void _handleMessage(String raw, Completer<void> ready) {
@@ -485,9 +961,9 @@ class RoomSession extends ChangeNotifier {
           _rolls
             ..clear()
             ..addAll(
-              rolls
-                  .whereType<Map>()
-                  .map((item) => item.cast<String, dynamic>()),
+              rolls.whereType<Map>().map(
+                (item) => item.cast<String, dynamic>(),
+              ),
             );
         }
         final you = message['you'];
@@ -503,6 +979,9 @@ class RoomSession extends ChangeNotifier {
         if (!ready.isCompleted) {
           ready.complete();
         }
+        break;
+      case 'notes':
+        _handleRemoteNotes(message);
         break;
       case 'presence':
         final players = message['players'];
@@ -559,6 +1038,11 @@ class RoomSession extends ChangeNotifier {
     _socket = null;
     _heartbeat?.cancel();
     _heartbeat = null;
+    _audioDebounce?.cancel();
+    _audioDebounce = null;
+    _audioSyncTimer?.cancel();
+    _audioSyncTimer = null;
+    _lastAudioSignature = '';
     if (_status != RoomConnectionStatus.disconnected) {
       _status = RoomConnectionStatus.disconnected;
       _message = '连接已断开';
@@ -580,7 +1064,12 @@ class RoomSession extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     store.removeListener(_onStoreChanged);
+    store.audioListenable.removeListener(_onAudioChanged);
+    store.notesListenable.removeListener(_onNotesChanged);
     _publishDebounce?.cancel();
+    _audioDebounce?.cancel();
+    _audioSyncTimer?.cancel();
+    _notesDebounce?.cancel();
     _heartbeat?.cancel();
     _socket?.close();
     _http.close(force: true);

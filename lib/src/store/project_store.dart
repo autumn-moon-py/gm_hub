@@ -124,6 +124,9 @@ class ProjectStore extends ChangeNotifier {
   String _notesText = '';
   String _latestProjectJson = '';
   bool _latestProjectJsonDirty = true;
+  async_lib.Timer? _autoSaveTimer;
+  bool _autoSaveRunning = false;
+  bool _autoSavePending = false;
   String? _projectFilePath;
   String? _projectDirPath;
   AssetResolver? _assetResolver;
@@ -234,6 +237,55 @@ class ProjectStore extends ChangeNotifier {
 
   void _markLatestProjectJsonDirty() {
     _latestProjectJsonDirty = true;
+    _scheduleAutoSave();
+  }
+
+  // 项目改动后延迟自动保存；避免关闭 gm_hub 时未按 Ctrl+S 丢失画面与备注
+  void _scheduleAutoSave() {
+    final path = _projectFilePath;
+    if (path == null || path.isEmpty) return;
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = async_lib.Timer(const Duration(seconds: 2), () {
+      _autoSaveTimer = null;
+      async_lib.unawaited(_runAutoSave());
+    });
+  }
+
+  void _cancelAutoSave() {
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+  }
+
+  async_lib.Future<void> _runAutoSave() async {
+    if (_autoSaveRunning) {
+      _autoSavePending = true;
+      return;
+    }
+    final path = _projectFilePath;
+    if (path == null || path.isEmpty) return;
+    _autoSaveRunning = true;
+    try {
+      await this._saveNow();
+    } catch (e) {
+      debugPrint('auto save failed: $e');
+    } finally {
+      _autoSaveRunning = false;
+      if (_autoSavePending) {
+        _autoSavePending = false;
+        _scheduleAutoSave();
+      }
+    }
+  }
+
+  async_lib.Future<void> flushAutoSave() async {
+    _cancelAutoSave();
+    final path = _projectFilePath;
+    if (path == null || path.isEmpty) return;
+    if (_autoSaveRunning) {
+      _autoSavePending = true;
+      return;
+    }
+    await _runAutoSave();
   }
 
   void _pushLayerHistorySnapshot() {
@@ -455,6 +507,7 @@ class ProjectStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cancelAutoSave();
     for (final notifier in _nodeSelectionNotifiers.values) {
       notifier.dispose();
     }

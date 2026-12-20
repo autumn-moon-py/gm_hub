@@ -47,8 +47,8 @@ fvm dart tool/gmhub_cli.dart errors                # 最近异常
 ### 使用约定（务必遵守）
 
 1. **成败看 stdout 的 `ok` 字段，不要依赖退出码**：本机 Dart 进程退出固定返回 `0xC0000005`，与代码无关。
-2. 凭证默认脱敏（`playerUrl` 中的 token 输出为 `***`）；只有显式 `secrets=true` / `--secrets` 才返回原值，且不要把它写进日志或提交记录。
-3. 所有写操作只改内存，落盘必须显式 `project.save` / `project.saveAs`；覆盖前可加 `backup=true` 生成 `.bak-<ts>`。
+2. 凭证默认脱敏（`gmUrl` / `playerUrl` 中的 token 输出为 `***`）；只有显式 `secrets=true` / `--secrets` 才返回原值，且不要把它写进日志或提交记录。
+3. 写操作先改内存，并在 2 秒去抖后自动保存到当前项目路径；`project.save` / `project.saveAs` 仍可立即落盘，覆盖前可加 `backup=true` 生成 `.bak-<ts>`。
 4. 破坏性操作需要 `confirm=true`（如 `project.clear`），缺参数会返回 `CONFIRM_REQUIRED`。
 5. 对齐分两种：`transform.align` 是多选之间相对对齐（至少两个同父图层），单图层对齐画布用 `transform.alignToCanvas`。
 6. 舞台截图只含图层内容、不含底色，判断整体观感要配合 `shot window`；子窗口截图暂不支持。

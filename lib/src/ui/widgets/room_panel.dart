@@ -1,4 +1,8 @@
+import 'dart:io';
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../service/room/room_config.dart';
 import '../../service/room/room_session.dart';
@@ -14,53 +18,35 @@ class RoomPanel extends StatefulWidget {
 
 class _RoomPanelState extends State<RoomPanel> {
   late final TextEditingController _server;
-  late final TextEditingController _web;
   late final TextEditingController _room;
-  late final TextEditingController _gm;
-  late final TextEditingController _player;
 
   @override
   void initState() {
     super.initState();
     final config = widget.session.config;
     _server = TextEditingController(text: config.server);
-    _web = TextEditingController(text: config.webBase);
     _room = TextEditingController(text: config.roomId);
-    _gm = TextEditingController(text: config.gmToken);
-    _player = TextEditingController(text: config.playerToken);
   }
 
   @override
   void dispose() {
     _server.dispose();
-    _web.dispose();
     _room.dispose();
-    _gm.dispose();
-    _player.dispose();
     super.dispose();
   }
 
   RoomConfig _collect() {
-    String orDefault(String value, String fallback) =>
-        value.trim().isEmpty ? fallback : value.trim();
-
-    return RoomConfig(
-      server: orDefault(_server.text, RoomConfig.defaultServer),
-      webBase: orDefault(_web.text, RoomConfig.defaultWebBase),
+    final server = _server.text.trim();
+    return widget.session.config.copyWith(
+      server: server.isEmpty ? RoomConfig.defaultServer : server,
       roomId: _room.text.trim(),
-      gmToken: _gm.text.trim(),
-      playerToken: _player.text.trim(),
-      autoPublish: widget.session.config.autoPublish,
     );
   }
 
   void _syncControllers() {
     final config = widget.session.config;
     _server.text = config.server;
-    _web.text = config.webBase;
     _room.text = config.roomId;
-    _gm.text = config.gmToken;
-    _player.text = config.playerToken;
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -69,15 +55,75 @@ class _RoomPanelState extends State<RoomPanel> {
     _syncControllers();
   }
 
-  String _statusText(RoomConnectionStatus status) {
-    switch (status) {
-      case RoomConnectionStatus.disconnected:
-        return '未连接';
-      case RoomConnectionStatus.connecting:
-        return '连接中';
-      case RoomConnectionStatus.connected:
-        return '已连接';
+  Future<void> _createRoom() async {
+    final current = widget.session.config;
+    final inputRoom = _room.text.trim();
+    // 输入框仍是当前已有房间号时，按“新建”语义让服务端重新发号
+    final reuseExisting =
+        inputRoom.isNotEmpty &&
+        inputRoom == current.roomId &&
+        current.gmToken.isNotEmpty;
+    final server = _server.text.trim();
+    await widget.session.updateConfig(
+      current.copyWith(
+        server: server.isEmpty ? RoomConfig.defaultServer : server,
+      ),
+    );
+    await widget.session.createRoom(
+      requestedRoomId: reuseExisting ? '' : inputRoom,
+    );
+    _syncControllers();
+  }
+
+  void _randomizeRoomId() {
+    const alphabet = '0123456789abcdef';
+    final random = Random.secure();
+    _room.text = List.generate(
+      20,
+      (_) => alphabet[random.nextInt(alphabet.length)],
+    ).join();
+  }
+
+  void _toast(String text) {
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _openGmPage() async {
+    await widget.session.updateConfig(_collect());
+    final url = widget.session.gmUrl;
+    if (!mounted) return;
+    if (url.isEmpty) {
+      _toast('请先新建房间');
+      return;
     }
+    try {
+      await Process.start('rundll32', [
+        'url.dll,FileProtocolHandler',
+        url,
+      ], mode: ProcessStartMode.detached);
+    } catch (e) {
+      if (mounted) {
+        _toast('打开 GM 页失败：$e');
+      }
+    }
+    _syncControllers();
+  }
+
+  Future<void> _copyPlayerUrl() async {
+    await widget.session.updateConfig(_collect());
+    final url = widget.session.playerUrl;
+    if (!mounted) return;
+    if (url.isEmpty) {
+      _toast('请先新建房间');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: url));
+    if (mounted) {
+      _toast('玩家页地址已复制');
+    }
+    _syncControllers();
   }
 
   Widget _field(String label, TextEditingController controller) {
@@ -89,6 +135,25 @@ class _RoomPanelState extends State<RoomPanel> {
           labelText: label,
           isDense: true,
           border: const OutlineInputBorder(),
+        ),
+      ),
+    );
+  }
+
+  Widget _roomField() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: TextField(
+        controller: _room,
+        decoration: InputDecoration(
+          labelText: '房间号',
+          isDense: true,
+          border: const OutlineInputBorder(),
+          suffixIcon: IconButton(
+            tooltip: '随机房间号',
+            icon: const Icon(Icons.shuffle),
+            onPressed: _randomizeRoomId,
+          ),
         ),
       ),
     );
@@ -109,34 +174,20 @@ class _RoomPanelState extends State<RoomPanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _field('服务地址', _server),
-                _field('玩家页地址', _web),
-                _field('房间号', _room),
-                _field('GM 凭证', _gm),
-                _field('玩家凭证（生成图片链接用）', _player),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text('画面变化自动发布'),
-                  value: session.config.autoPublish,
-                  onChanged: session.busy
-                      ? null
-                      : (value) async {
-                          await widget.session.updateConfig(
-                            _collect().copyWith(autoPublish: value),
-                          );
-                        },
-                ),
+                _roomField(),
                 const SizedBox(height: 4),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
                     OutlinedButton(
-                      onPressed: session.busy ? null : () => _run(session.createRoom),
+                      onPressed: session.busy ? null : _createRoom,
                       child: const Text('新建房间'),
                     ),
                     OutlinedButton(
-                      onPressed: session.busy ? null : () => _run(session.connect),
+                      onPressed: session.busy
+                          ? null
+                          : () => _run(session.connect),
                       child: const Text('连接'),
                     ),
                     OutlinedButton(
@@ -150,38 +201,23 @@ class _RoomPanelState extends State<RoomPanel> {
                       child: const Text('发布当前画面'),
                     ),
                     OutlinedButton(
-                      onPressed: session.characters.isEmpty
-                          ? null
-                          : session.publishCharacters,
-                      child: Text('同步角色卡（${session.characters.length}）'),
+                      onPressed: session.busy ? null : _openGmPage,
+                      child: const Text('GM 页'),
+                    ),
+                    OutlinedButton(
+                      onPressed: session.busy ? null : _copyPlayerUrl,
+                      child: const Text('玩家页'),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  '${_statusText(session.status)}    rev ${session.rev}    在线 ${session.online}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
                 if (session.message.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.only(top: 12),
                     child: Text(
                       session.message,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
-                if (session.playerUrl.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  const Text('玩家入口'),
-                  const SizedBox(height: 4),
-                  SelectableText(
-                    session.playerUrl,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontFamily: 'Consolas',
-                    ),
-                  ),
-                ],
               ],
             );
           },

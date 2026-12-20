@@ -7,27 +7,23 @@ import 'package:path/path.dart' as p;
 class RoomConfig {
   const RoomConfig({
     this.server = defaultServer,
-    this.webBase = defaultWebBase,
     this.roomId = '',
     this.gmToken = '',
     this.playerToken = '',
-    this.autoPublish = true,
-    this.uploadedHashes = const <String>[],
+    this.uploadedAssets = const <String, int>{},
     this.assetHashes = const <String, String>{},
   });
 
   static const String defaultServer = 'http://127.0.0.1:8788';
-  static const String defaultWebBase = 'http://localhost:5173';
 
+  /// 服务地址同时用于接口调用、GM 页与玩家页
   final String server;
-  final String webBase;
   final String roomId;
   final String gmToken;
   final String playerToken;
-  final bool autoPublish;
 
-  /// 当前房间已上传过的素材 hash，重启后免于重复上传
-  final List<String> uploadedHashes;
+  /// 当前房间已上传素材：hash -> 上传时间戳（毫秒），用于配合 R2 生命周期判断是否过期
+  final Map<String, int> uploadedAssets;
 
   /// 素材处理缓存：路径+尺寸 -> hash，重启后免于重新缩放编码
   final Map<String, String> assetHashes;
@@ -37,34 +33,28 @@ class RoomConfig {
 
   RoomConfig copyWith({
     String? server,
-    String? webBase,
     String? roomId,
     String? gmToken,
     String? playerToken,
-    bool? autoPublish,
-    List<String>? uploadedHashes,
+    Map<String, int>? uploadedAssets,
     Map<String, String>? assetHashes,
   }) {
     return RoomConfig(
       server: server ?? this.server,
-      webBase: webBase ?? this.webBase,
       roomId: roomId ?? this.roomId,
       gmToken: gmToken ?? this.gmToken,
       playerToken: playerToken ?? this.playerToken,
-      autoPublish: autoPublish ?? this.autoPublish,
-      uploadedHashes: uploadedHashes ?? this.uploadedHashes,
+      uploadedAssets: uploadedAssets ?? this.uploadedAssets,
       assetHashes: assetHashes ?? this.assetHashes,
     );
   }
 
   Map<String, Object?> toJson() => {
     'server': server,
-    'webBase': webBase,
     'roomId': roomId,
     'gmToken': gmToken,
     'playerToken': playerToken,
-    'autoPublish': autoPublish,
-    'uploadedHashes': uploadedHashes,
+    'uploadedAssets': uploadedAssets,
     'assetHashes': assetHashes,
   };
 
@@ -79,18 +69,19 @@ class RoomConfig {
 
     return RoomConfig(
       server: text('server', defaultServer),
-      webBase: text('webBase', defaultWebBase),
       roomId: text('roomId', ''),
       gmToken: text('gmToken', ''),
       playerToken: text('playerToken', ''),
-      autoPublish: json['autoPublish'] is bool
-          ? json['autoPublish'] as bool
-          : true,
-      uploadedHashes: json['uploadedHashes'] is List
-          ? (json['uploadedHashes'] as List)
-                .whereType<String>()
-                .toList(growable: false)
-          : const <String>[],
+      // 旧版 uploadedHashes 只有 hash 没有上传时间，无法判断是否已过 R2 生命周期，不再信任
+      uploadedAssets: json['uploadedAssets'] is Map
+          ? (json['uploadedAssets'] as Map).entries
+                .where((e) => e.value is num)
+                .fold<Map<String, int>>(
+                  <String, int>{},
+                  (map, e) =>
+                      map..[e.key.toString()] = (e.value as num).toInt(),
+                )
+          : const <String, int>{},
       assetHashes: json['assetHashes'] is Map
           ? (json['assetHashes'] as Map).entries
                 .where((e) => e.value is String)

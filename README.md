@@ -16,10 +16,9 @@ GM Hub 是一个面向 TRPG 主持人的 Windows 桌面主控台：
   - 双击图层才选中；支持多选编组/解组入口。
   - 支持拖拽改顺序；右键菜单保留重命名、添加、删除等核心操作。
 
-- 手动保存模型
-  - 保存策略为“触发才落盘”，不做自动写盘。
-  - 支持 `保存`、`另存为项目`、`清空`。
-  - 快捷键：`Ctrl+S` 保存，`Del` 删除选中。
+- 自动保存模型
+  - 项目改动与备注更新会在去抖 2 秒后自动写盘，关闭应用前也会尝试落盘。
+  - 仍支持 `保存`、`另存为项目`、`清空`；`Ctrl+S` 可立即保存，`Del` 删除选中。
 
 - 音频控制
   - 背景音乐区可直接导入 MP3，支持播放列表切换。
@@ -37,6 +36,15 @@ GM Hub 是一个面向 TRPG 主持人的 Windows 桌面主控台：
     在骰子区填写监听群号并打开“展示骰娘消息”后，骰娘回复会进入骰子区消息流，
     同时同步到玩家输出窗口。详见 `docs/QQ骰娘接入.md`。
 
+- 会话台（在线房间）
+  - 主窗口“会话台”对话框只保留“服务地址”和“房间号”两个输入框；服务地址同时用于接口、GM 页与玩家页。
+  - 房间号支持手动填写，或点右侧随机按钮生成 20 位十六进制房间号；“新建房间”会向 `POST /api/rooms` 提交房间号（输入框仍是当前已有房间号时由服务端重新发号，格式非法或已存在的房间号会返回错误提示）。
+  - GM / 玩家凭证由建房接口返回并保存在本机 `%APPDATA%\gm_hub\room.json`，界面不展示凭证输入。
+  - 画面变化后默认自动发布，也可点“发布当前画面”手动触发；发布前只上传新增素材。
+  - “GM 页”用系统默认浏览器打开主持页；“玩家页”把玩家链接复制到剪贴板。
+  - 素材上传记录保存在 `room.json` 的 `uploadedAssets`（hash -> 上传时间毫秒），本地缓存 25 天；R2 桶 `cueboard-assets` 已关闭自动过期，房间素材与白板场景长期保留，旧版仅含 hash 列表的 `uploadedHashes` 会被忽略并重新上传。
+  - 房间备注由房间服务持久化；网页备注输入框与 gm_hub 备注区双向同步，gm_hub 收到后自动更新本地备注并保存项目。
+
 - 项目文件
   - 默认扩展名：`.gmh`
   - 兼容 `.json` 读写
@@ -44,7 +52,7 @@ GM Hub 是一个面向 TRPG 主持人的 Windows 桌面主控台：
 ## 目录概览
 
 - `lib/src/store/`：项目状态核心（`ProjectStore` 及各类 ops）
-- `lib/src/service/`：外部服务接入（NapCat QQ 骰娘消息、BPM 与首尾静音分析）
+- `lib/src/service/`：外部服务接入（NapCat QQ 骰娘消息、BPM 与首尾静音分析、会话台房间与素材上传）
 - `lib/src/ui/`：主窗口 UI、图层树、舞台、骰子、音频
 - `lib/src/controller/`：主控逻辑与输出同步调度
 - `lib/src/output*`：输出窗口渲染与同步解析
@@ -108,6 +116,8 @@ fvm dart tool/gmhub_cli.dart shot stage
 # MCP：打印客户端配置片段
 fvm dart tool/gmhub_cli.dart mcp-config
 ```
+
+房间相关：`GET /v1/room` 返回 `server / roomId / status / rev / online / message / gmUrl / playerUrl`（URL 中 token 默认脱敏）；`room.config` 支持 `server / roomId / gmToken / playerToken`，服务地址同时作为 GM 页与玩家页地址。
 
 设计、工具清单与进度见 `docs/MCP_CLI_PLAN.md`。
 

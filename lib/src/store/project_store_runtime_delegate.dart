@@ -116,6 +116,14 @@ class _ProjectRuntimeDelegate {
       )
       .toList(growable: false);
 
+  Future<Duration> audioPosition() async {
+    try {
+      return await _activeAudioPlayer.getCurrentPosition() ?? Duration.zero;
+    } catch (_) {
+      return Duration.zero;
+    }
+  }
+
   void bindAudioPlayer() {
     _playerStateSubscription?.cancel();
     _standbyStateSubscription?.cancel();

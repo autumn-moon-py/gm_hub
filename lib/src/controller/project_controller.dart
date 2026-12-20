@@ -701,6 +701,7 @@ class ProjectController extends GetxController {
     store.mousePanel.removeListener(_onMousePanelChanged);
     store.removeListener(_onStoreChanged);
     unawaited(_controlServer?.stop());
+    unawaited(store.flushAutoSave());
     roomSession.dispose();
     store.dispose();
     super.onClose();

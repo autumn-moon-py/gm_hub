@@ -188,12 +188,12 @@ class GatewayActions {
     final session = controller.roomSession;
     return {
       'server': session.config.server,
-      'webBase': session.config.webBase,
       'roomId': session.config.roomId,
       'status': session.status.name,
       'rev': session.rev,
       'online': session.online,
       'message': session.message,
+      'gmUrl': session.gmUrl,
       'playerUrl': session.playerUrl,
     };
   }
@@ -407,13 +407,9 @@ class GatewayActions {
     await controller.roomSession.updateConfig(
       current.copyWith(
         server: body['server']?.toString(),
-        webBase: body['webBase']?.toString(),
         roomId: body['roomId']?.toString(),
         gmToken: body['gmToken']?.toString(),
         playerToken: body['playerToken']?.toString(),
-        autoPublish: body['autoPublish'] is bool
-            ? body['autoPublish'] as bool
-            : null,
       ),
     );
     return roomSnapshot();

@@ -311,6 +311,8 @@ extension ProjectStoreRuntimeOps on ProjectStore {
     _runtime.setVolume(value);
   }
 
+  Future<Duration> getAudioPosition() => _runtime.audioPosition();
+
   void playPause() {
     _runtime.playPause();
   }
@@ -373,6 +375,7 @@ extension ProjectStoreRuntimeOps on ProjectStore {
   }
 
   async_lib.Future<void> _saveNow() async {
+    _cancelAutoSave();
     final filePath = _projectFilePath;
     if (filePath == null || filePath.isEmpty) {
       return;

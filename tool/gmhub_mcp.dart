@@ -29,9 +29,7 @@ class _McpServer {
   final String base;
 
   Future<void> run() async {
-    final lines = stdin
-        .transform(utf8.decoder)
-        .transform(const LineSplitter());
+    final lines = stdin.transform(utf8.decoder).transform(const LineSplitter());
     await for (final line in lines) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) {
@@ -73,9 +71,7 @@ class _McpServer {
       case 'initialize':
         _respond(id, {
           'protocolVersion': _protocolVersion,
-          'capabilities': {
-            'tools': <String, Object?>{},
-          },
+          'capabilities': {'tools': <String, Object?>{}},
           'serverInfo': {'name': 'gm_hub-gateway', 'version': '1.0.0'},
           'instructions':
               'GM Hub 桌面项目的主控通道。使用前需先启动应用（Gateway 监听 $base）；'
@@ -98,10 +94,7 @@ class _McpServer {
     }
   }
 
-  Future<void> _handleToolCall(
-    Object? id,
-    Map<String, dynamic> params,
-  ) async {
+  Future<void> _handleToolCall(Object? id, Map<String, dynamic> params) async {
     final name = params['name']?.toString() ?? '';
     final tool = _findTool(name);
     if (tool == null) {
@@ -144,8 +137,7 @@ class _McpServer {
   }
 
   Future<Object?> _invoke(_Tool tool, Map<String, dynamic> arguments) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       final baseUri = base.replaceAll(RegExp(r'/+$'), '');
       final uri = tool.method == 'GET'
@@ -184,9 +176,7 @@ class _McpServer {
       }
       return decoded;
     } on SocketException catch (error) {
-      throw _ToolError(
-        '无法连接网关 $base（${error.message}）。请先启动 GM Hub 应用。',
-      );
+      throw _ToolError('无法连接网关 $base（${error.message}）。请先启动 GM Hub 应用。');
     } on TimeoutException {
       throw _ToolError('请求网关超时: $base');
     } finally {
@@ -304,10 +294,7 @@ final List<_Tool> _tools = <_Tool>[
     'GET',
     '/v1/errors',
     '读取最近错误',
-    properties: {
-      'limit': _i('条数，默认 50'),
-      'since': _s('起始时间 ISO8601'),
-    },
+    properties: {'limit': _i('条数，默认 50'), 'since': _s('起始时间 ISO8601')},
   ),
   _Tool(
     'gmhub_shot_stage',
@@ -324,10 +311,7 @@ final List<_Tool> _tools = <_Tool>[
     'GET',
     '/v1/shot/window',
     '截取主窗口画面并返回 PNG 文件路径',
-    properties: {
-      'pixelRatio': _n('缩放倍数，默认 1，上限 4'),
-      'path': _s('落盘路径'),
-    },
+    properties: {'pixelRatio': _n('缩放倍数，默认 1，上限 4'), 'path': _s('落盘路径')},
   ),
   _Tool('gmhub_room', 'GET', '/v1/room', '房间配置与连接状态（凭证脱敏）'),
   _Tool('gmhub_window', 'GET', '/v1/window', '各子窗口是否打开'),
@@ -426,10 +410,7 @@ final List<_Tool> _tools = <_Tool>[
     'POST',
     '/v1/dice/check',
     'CoC 检定骰',
-    properties: {
-      'd4Count': _i('奖励骰数量'),
-      'challenge': _i('挑战值'),
-    },
+    properties: {'d4Count': _i('奖励骰数量'), 'challenge': _i('挑战值')},
   ),
   _Tool('dice_clear', 'POST', '/v1/dice/clear', '清空骰子消息区'),
   _Tool(
@@ -437,10 +418,7 @@ final List<_Tool> _tools = <_Tool>[
     'POST',
     '/v1/flow/push',
     '向舞台流程区推送一条消息',
-    properties: {
-      'text': _s('消息文本'),
-      'colorValue': _i('ARGB 颜色整数'),
-    },
+    properties: {'text': _s('消息文本'), 'colorValue': _i('ARGB 颜色整数')},
     required: ['text'],
   ),
 
@@ -478,12 +456,10 @@ final List<_Tool> _tools = <_Tool>[
     '/v1/room/config',
     '更新房间配置',
     properties: {
-      'server': _s('服务地址'),
-      'webBase': _s('网页基地址'),
+      'server': _s('服务地址（同时作为 GM 页与玩家页地址）'),
       'roomId': _s('房间号'),
       'gmToken': _s('主持凭证'),
       'playerToken': _s('玩家凭证'),
-      'autoPublish': _b('是否自动发布'),
     },
   ),
   _Tool('room_create', 'POST', '/v1/room/create', '新建房间'),
@@ -533,10 +509,7 @@ final List<_Tool> _tools = <_Tool>[
     'POST',
     '/v1/layer/addGroup',
     '新建分组，返回新分组信息',
-    properties: {
-      'parentId': _s('父分组 id，省略则挂到根节点'),
-      'name': _s('分组名'),
-    },
+    properties: {'parentId': _s('父分组 id，省略则挂到根节点'), 'name': _s('分组名')},
   ),
   _Tool(
     'layer_add_text',
@@ -674,7 +647,9 @@ final List<_Tool> _tools = <_Tool>[
     '多选之间对齐或分布，至少两个同父图层',
     properties: {
       'ids': _ids(),
-      'mode': _s('left / hCenter / right / top / vCenter / bottom / distributeH / distributeV'),
+      'mode': _s(
+        'left / hCenter / right / top / vCenter / bottom / distributeH / distributeV',
+      ),
     },
     required: ['ids', 'mode'],
   ),
