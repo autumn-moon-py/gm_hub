@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../output/sync_render_payload.dart';
+import '../service/bridge/cueboard_host_launcher.dart';
 import '../service/room/local_control_server.dart';
 import '../service/room/room_session.dart';
 import '../store/project_store.dart';
@@ -48,6 +49,9 @@ class ProjectController extends GetxController {
     store.cocPanel.addListener(_onCocPanelChanged);
     store.mousePanel.addListener(_onMousePanelChanged);
     roomSession.onVarAdjust = _applyRoomVarAdjust;
+    roomSession.onRoomPublished = () {
+      unawaited(CueboardHostLauncher.ensureRunning());
+    };
     store.setLocalDiceReporter(roomSession.publishLocalRoll);
     unawaited(roomSession.loadConfig());
     _controlServer = LocalControlServer(controller: this);
@@ -87,7 +91,7 @@ class ProjectController extends GetxController {
         store.toggleLoop();
         return null;
       case 'music_set_volume':
-        store.setVolume(_extractDouble(call.arguments, 'value', 0.3));
+        store.setVolume(_extractDouble(call.arguments, 'value', 0.4));
         return null;
       case 'music_set_track':
         final trackId = _extractString(call.arguments, 'trackId', '');

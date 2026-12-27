@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:async' as async_lib;
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -15,9 +16,11 @@ import 'package:path/path.dart' as p;
 
 import '../model/project_model.dart';
 import '../model/render_item.dart';
+import '../service/asset_compression.dart';
 import '../service/bridge/excalidraw/excalidraw_output_bridge.dart';
 import '../service/bpm_detector.dart';
 import '../service/coc/coc_panel_service.dart';
+import '../service/diag/event_log.dart';
 import '../service/mouse/mouse_panel_service.dart';
 import '../service/bridge/mausritter/mausritter_dice_bridge_server.dart';
 import '../service/qq_group_bridge.dart';
@@ -131,6 +134,35 @@ class ProjectStore extends ChangeNotifier {
   String? _projectDirPath;
   AssetResolver? _assetResolver;
   Map<String, List<int>> _assetBytes = const <String, List<int>>{};
+  String? _projectLoadError;
+  int _projectLoadErrorSeq = 0;
+  bool _projectLoadFailed = false;
+
+  /// 最近一次项目读取失败的详细信息，供 UI 弹窗提示。
+  String? get projectLoadError => _projectLoadError;
+  int get projectLoadErrorSeq => _projectLoadErrorSeq;
+
+  /// 当前项目文件读取失败且未恢复时阻止自动保存，避免空项目覆盖原文件。
+  bool get projectLoadFailed => _projectLoadFailed;
+
+  void _recordProjectLoadError(String message, {required bool blockSave}) {
+    _projectLoadError = message;
+    _projectLoadErrorSeq += 1;
+    if (blockSave) {
+      _projectLoadFailed = true;
+    }
+    debugPrint('项目加载失败: $message');
+    EventLog.instance.error(
+      message,
+      source: 'project_load',
+      extra: {'path': _projectFilePath ?? ''},
+    );
+  }
+
+  void _clearProjectLoadError() {
+    _projectLoadError = null;
+    _projectLoadFailed = false;
+  }
 
   void _injectResolver(
     AssetResolver? resolver,
@@ -178,6 +210,7 @@ class ProjectStore extends ChangeNotifier {
   }
 
   String? get audioError => _runtime.audioError;
+  Duration get restPlayed => _runtime.restPlayed;
   String get outputScaleMode => _outputScaleMode;
   bool get layerTreePanelCollapsed => _layerTreePanelCollapsed;
   bool get notesPanelCollapsed => _notesPanelCollapsed;
@@ -242,6 +275,7 @@ class ProjectStore extends ChangeNotifier {
 
   // 项目改动后延迟自动保存；避免关闭 gm_hub 时未按 Ctrl+S 丢失画面与备注
   void _scheduleAutoSave() {
+    if (_projectLoadFailed) return;
     final path = _projectFilePath;
     if (path == null || path.isEmpty) return;
     _autoSaveTimer?.cancel();
@@ -257,6 +291,7 @@ class ProjectStore extends ChangeNotifier {
   }
 
   async_lib.Future<void> _runAutoSave() async {
+    if (_projectLoadFailed) return;
     if (_autoSaveRunning) {
       _autoSavePending = true;
       return;

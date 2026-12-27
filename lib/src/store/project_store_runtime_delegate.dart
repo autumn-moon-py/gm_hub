@@ -51,6 +51,39 @@ class _ProjectRuntimeDelegate {
   Duration _playedSinceRest = Duration.zero;
 
   double get _bgmGain => (_duckGain * _restGain).clamp(0.0, 1.0).toDouble();
+
+  static const double _trackReferenceLoudnessDb = -18.0;
+
+  /// 单曲响度补偿：把不同响度的 BGM 拉到同一参考响度，再叠加主音量与事件增益。
+  double _loudnessGainFor(String? trackId) {
+    if (trackId == null || trackId.isEmpty) return 1.0;
+    AudioTrackModel? track;
+    for (final item in _store._project.tracks) {
+      if (item.id == trackId) {
+        track = item;
+        break;
+      }
+    }
+    final loudnessDb = track?.loudnessDb;
+    if (loudnessDb == null || !loudnessDb.isFinite || loudnessDb <= -50) {
+      return 1.0;
+    }
+    final gain = math
+        .pow(10, (_trackReferenceLoudnessDb - loudnessDb) / 20)
+        .toDouble();
+    return gain.clamp(0.35, 2.2).toDouble();
+  }
+
+  double _effectiveBgmVolume([double? masterVolume]) {
+    final master = (masterVolume ?? _store._project.audioState.volume)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final trackId = _loadedTrackId ?? _store._project.audioState.currentTrackId;
+    return (master * _bgmGain * _loudnessGainFor(trackId))
+        .clamp(0.0, 1.0)
+        .toDouble();
+  }
+
   String? _audioError;
   String? _loadedTrackId;
   int _audioTransitionVersion = 0;
@@ -115,6 +148,9 @@ class _ProjectRuntimeDelegate {
         ),
       )
       .toList(growable: false);
+
+  /// 安静间歇已累计的播放时长，用于同步给网页端做一致的间歇调度
+  Duration get restPlayed => _playedSinceRest;
 
   Future<Duration> audioPosition() async {
     try {
@@ -563,16 +599,24 @@ class _ProjectRuntimeDelegate {
       if (file == null) {
         return false;
       }
-      final bytes = await File(file.path).readAsBytes();
-      final nextPath = _store._project.formatVersion == 2
-          ? _store._newAssetKey(
-              isAudio: true,
-              bytes: bytes,
-              originalExt: p.extension(file.path),
-            )
-          : await _store._fileService.importAudioFile(file.path);
+      final String nextPath;
       if (_store._project.formatVersion == 2) {
-        _store._assetBytes = {..._store._assetBytes, nextPath: bytes};
+        final original = await File(file.path).readAsBytes();
+        final compressed = await compressAudioFileForStorage(
+          file.path,
+          original,
+        );
+        nextPath = _store._newAssetKey(
+          isAudio: true,
+          bytes: compressed.bytes,
+          originalExt: compressed.extension,
+        );
+        _store._assetBytes = {
+          ..._store._assetBytes,
+          nextPath: compressed.bytes,
+        };
+      } else {
+        nextPath = await _store._fileService.importAudioFile(file.path);
       }
       final nextTracks = _store._project.tracks
           .map(
@@ -718,9 +762,7 @@ class _ProjectRuntimeDelegate {
     // 循环由双播放器交叉淡化接管，原生层始终不启用 ReleaseMode.loop。
     await _audioPlayer.setReleaseMode(ReleaseMode.stop);
     await _standbyAudioPlayer.setReleaseMode(ReleaseMode.stop);
-    final volume =
-        _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
-        _bgmGain;
+    final volume = _effectiveBgmVolume();
     await _activeAudioPlayer.setVolume(volume);
   }
 
@@ -985,9 +1027,7 @@ class _ProjectRuntimeDelegate {
     if (_crossfadeActive || _isSwitchingTrackWithFade) {
       return;
     }
-    final volume =
-        _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
-        _bgmGain;
+    final volume = _effectiveBgmVolume();
     await _activeAudioPlayer.setVolume(volume);
   }
 
@@ -1314,9 +1354,7 @@ class _ProjectRuntimeDelegate {
     final totalSeconds =
         _crossfadeDurationSeconds <= 0 ? 1.0 : _crossfadeDurationSeconds;
     final progress = (elapsedSeconds / totalSeconds).clamp(0.0, 1.0);
-    final masterVolume =
-        _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
-        _bgmGain;
+    final masterVolume = _effectiveBgmVolume();
     // 等功率曲线：两条曲线平方和为 1，接缝处不会出现音量凹陷。
     final fadeOutVolume = masterVolume * math.cos(progress * math.pi / 2);
     final fadeInVolume = masterVolume * math.sin(progress * math.pi / 2);
@@ -1357,9 +1395,7 @@ class _ProjectRuntimeDelegate {
     }
     try {
       await _activeAudioPlayer.seek(Duration(milliseconds: _loopStartMs));
-      await _activeAudioPlayer.setVolume(
-        _store._project.audioState.volume * _bgmGain,
-      );
+      await _activeAudioPlayer.setVolume(_effectiveBgmVolume());
       await _activeAudioPlayer.resume();
       _activeTrackCompleted = false;
       _startLoopWatcher();
@@ -1388,21 +1424,45 @@ class _ProjectRuntimeDelegate {
           if (!pendingIds.contains(track.id)) {
             continue;
           }
-          // loopEndMs 非空表示已完成过分析（包括 BPM 识别失败的曲目）。
-          if (track.loopEndMs != null) {
+          // 旧项目缺少响度时补分析一次；已完整分析的曲目跳过。
+          if (track.loopEndMs != null && track.loudnessDb != null) {
             continue;
           }
           final absPath = _store._resolveAssetAbsolutePath(track.asset);
           if (absPath == null ||
               absPath.isEmpty ||
               !File(absPath).existsSync()) {
+            EventLog.instance.event('bpm.skip', {
+              'trackId': track.id,
+              'reason': 'missing_file',
+              'asset': track.asset,
+            });
             continue;
           }
-          final analysis = await BpmDetector.detectFromFile(absPath);
-          if (analysis == null) {
-            continue;
+          try {
+            final analysis = await BpmDetector.detectFromFile(absPath);
+            if (analysis == null) {
+              EventLog.instance.event('bpm.skip', {
+                'trackId': track.id,
+                'reason': 'no_result',
+              });
+              continue;
+            }
+            _applyTrackAnalysis(track.id, analysis);
+            EventLog.instance.event('bpm.done', {
+              'trackId': track.id,
+              'bpm': analysis.bpm,
+              'loopStartMs': analysis.loopStartMs,
+              'loopEndMs': analysis.loopEndMs,
+              'loudnessDb': analysis.loudnessDb,
+            });
+          } catch (e) {
+            EventLog.instance.error(
+              'BPM 分析失败: $e',
+              source: 'bpm',
+              extra: {'trackId': track.id},
+            );
           }
-          _applyTrackAnalysis(track.id, analysis);
         }
       }
     } finally {
@@ -1420,7 +1480,8 @@ class _ProjectRuntimeDelegate {
     final nextBpm = analysis.bpm > 0 ? analysis.bpm : current.bpm;
     if (current.bpm == nextBpm &&
         current.loopStartMs == analysis.loopStartMs &&
-        current.loopEndMs == analysis.loopEndMs) {
+        current.loopEndMs == analysis.loopEndMs &&
+        current.loudnessDb == analysis.loudnessDb) {
       return;
     }
     final nextTracks = [...tracks];
@@ -1428,12 +1489,14 @@ class _ProjectRuntimeDelegate {
       bpm: nextBpm,
       loopStartMs: analysis.loopStartMs,
       loopEndMs: analysis.loopEndMs,
+      loudnessDb: analysis.loudnessDb,
     );
     _store._project = _store._project.copyWith(tracks: nextTracks);
-    // 正在播放的曲目立即套用新的循环区间。
+    // 正在播放的曲目立即套用新的循环区间与响度补偿。
     if (_loadedTrackId == trackId) {
       _loopStartMs = analysis.loopStartMs;
       _loopEndMs = analysis.loopEndMs;
+      unawaited(_applyBgmGainNow());
     }
     _store._onProjectChanged(
       notifyController: false,
@@ -1519,10 +1582,9 @@ class _ProjectRuntimeDelegate {
     _loopStartMs = loopStartMs < 0 ? 0 : loopStartMs;
     _loopEndMs = loopEndMs > _loopStartMs ? loopEndMs : 0;
 
-    final startVolume =
-        ((initialVolume ?? _store._project.audioState.volume) * _bgmGain)
-            .clamp(0.0, 1.0)
-            .toDouble();
+    final startVolume = _effectiveBgmVolume(
+      initialVolume ?? _store._project.audioState.volume,
+    );
     await _activeAudioPlayer.setReleaseMode(ReleaseMode.stop);
     await _activeAudioPlayer.setVolume(startVolume);
     if (transitionVersion != null &&
@@ -1555,8 +1617,9 @@ class _ProjectRuntimeDelegate {
 
     // 预加载备用播放器，用于循环接缝的等功率交叉淡化。
     unawaited(_prepareStandbyTrack(trackId, absPath));
-    // 尚未分析过的曲目（含旧项目）后台识别 BPM 与首尾静音。
-    if (track != null && track.loopEndMs == null) {
+    // 尚未分析过的曲目（含旧项目）后台识别 BPM、首尾静音与平均响度。
+    if (track != null &&
+        (track.loopEndMs == null || track.loudnessDb == null)) {
       ensureTrackBpms(trackIds: [trackId]);
     }
 
@@ -1582,9 +1645,7 @@ class _ProjectRuntimeDelegate {
       await _inactiveAudioPlayer.setVolume(0);
     }
     try {
-      final fadeOutStartVolume =
-          _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
-          _bgmGain;
+      final fadeOutStartVolume = _effectiveBgmVolume();
       final fadedOut = await _fadePlayerVolume(
         player: _activeAudioPlayer,
         from: fadeOutStartVolume,
@@ -1618,9 +1679,7 @@ class _ProjectRuntimeDelegate {
         return;
       }
 
-      final fadeInTargetVolume =
-          _store._project.audioState.volume.clamp(0.0, 1.0).toDouble() *
-          _bgmGain;
+      final fadeInTargetVolume = _effectiveBgmVolume();
       final fadedIn = await _fadePlayerVolume(
         player: _activeAudioPlayer,
         from: 0,
@@ -1691,9 +1750,7 @@ class _ProjectRuntimeDelegate {
           _crossfadeActive = false;
           _crossfadeStartedAt = null;
           await _inactiveAudioPlayer.stop();
-          await _activeAudioPlayer.setVolume(
-        _store._project.audioState.volume * _bgmGain,
-      );
+          await _activeAudioPlayer.setVolume(_effectiveBgmVolume());
         }
       } else if (_store._project.audioState.isPlaying) {
         final trackId = _loadedTrackId;
@@ -1721,7 +1778,7 @@ class _ProjectRuntimeDelegate {
       );
       // 交叉淡化进行中由调度器按曲线同步两个播放器，这里只记录主音量。
       if (!_crossfadeActive) {
-        await _activeAudioPlayer.setVolume(nextVolume * _bgmGain);
+        await _activeAudioPlayer.setVolume(_effectiveBgmVolume(nextVolume));
       }
       _store._onProjectChanged();
     } catch (e, st) {
@@ -1742,9 +1799,7 @@ class _ProjectRuntimeDelegate {
           _crossfadeStartedAt = null;
           await _inactiveAudioPlayer.pause();
           await _inactiveAudioPlayer.setVolume(0);
-          await _activeAudioPlayer.setVolume(
-        _store._project.audioState.volume * _bgmGain,
-      );
+          await _activeAudioPlayer.setVolume(_effectiveBgmVolume());
         }
         await _activeAudioPlayer.pause();
         _store._project = _store._project.copyWith(

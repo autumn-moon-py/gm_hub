@@ -302,6 +302,9 @@ class AudioTrackModel {
   final int? loopStartMs;
   final int? loopEndMs;
 
+  /// 可听区间平均响度（RMS dBFS），用于单曲响度补偿。
+  final double? loudnessDb;
+
   const AudioTrackModel({
     required this.id,
     required this.name,
@@ -310,6 +313,7 @@ class AudioTrackModel {
     this.bpm,
     this.loopStartMs,
     this.loopEndMs,
+    this.loudnessDb,
   });
 
   static List<String> _normalizeTags(Iterable<String> rawTags) {
@@ -340,6 +344,7 @@ class AudioTrackModel {
       bpm: _readJsonNullableDouble(json['bpm']),
       loopStartMs: _readJsonNullableInt(json['loopStartMs']),
       loopEndMs: _readJsonNullableInt(json['loopEndMs']),
+      loudnessDb: _readJsonNullableDouble(json['loudnessDb']),
     );
   }
 
@@ -351,6 +356,7 @@ class AudioTrackModel {
     double? bpm,
     int? loopStartMs,
     int? loopEndMs,
+    double? loudnessDb,
   }) {
     return AudioTrackModel(
       id: id ?? this.id,
@@ -360,6 +366,7 @@ class AudioTrackModel {
       bpm: bpm ?? this.bpm,
       loopStartMs: loopStartMs ?? this.loopStartMs,
       loopEndMs: loopEndMs ?? this.loopEndMs,
+      loudnessDb: loudnessDb ?? this.loudnessDb,
     );
   }
 
@@ -372,6 +379,7 @@ class AudioTrackModel {
       if (bpm != null && bpm! > 0) 'bpm': bpm,
       if (loopStartMs != null) 'loopStartMs': loopStartMs,
       if (loopEndMs != null) 'loopEndMs': loopEndMs,
+      if (loudnessDb != null) 'loudnessDb': loudnessDb,
     };
   }
 }
@@ -398,7 +406,7 @@ class AudioStateModel {
   const AudioStateModel.initial()
       : currentTrackId = null,
         loop = true,
-        volume = 0.3,
+        volume = 0.4,
         isPlaying = false,
         restEnabled = true;
 
@@ -406,7 +414,7 @@ class AudioStateModel {
     return AudioStateModel(
       currentTrackId: json['currentTrackId'] as String?,
       loop: (json['loop'] as bool?) ?? true,
-      volume: _readJsonDouble(json['volume'], fallback: 0.3),
+      volume: _readJsonDouble(json['volume'], fallback: 0.4),
       isPlaying: (json['isPlaying'] as bool?) ?? false,
       restEnabled: (json['restEnabled'] as bool?) ?? true,
     );
@@ -520,6 +528,9 @@ class ProjectModel {
   final AudioStateModel audioState;
   final UiStateModel uiState;
 
+  /// 房间白板场景快照（Excalidraw elements / appState / files 元数据），随项目文件一起保存
+  final Map<String, dynamic>? whiteboard;
+
   const ProjectModel({
     required this.version,
     required this.formatVersion,
@@ -529,6 +540,7 @@ class ProjectModel {
     required this.tracks,
     required this.audioState,
     required this.uiState,
+    this.whiteboard,
   });
 
   factory ProjectModel.initial() {
@@ -623,6 +635,9 @@ class ProjectModel {
       uiState: UiStateModel.fromJson(
         (json['uiState'] as Map?)?.cast<String, dynamic>() ?? const {},
       ),
+      whiteboard: json['whiteboard'] is Map
+          ? Map<String, dynamic>.from(json['whiteboard'] as Map)
+          : null,
     );
   }
 
@@ -635,6 +650,7 @@ class ProjectModel {
     List<AudioTrackModel>? tracks,
     AudioStateModel? audioState,
     UiStateModel? uiState,
+    Map<String, dynamic>? whiteboard,
   }) {
     return ProjectModel(
       version: version ?? this.version,
@@ -645,6 +661,7 @@ class ProjectModel {
       tracks: tracks ?? this.tracks,
       audioState: audioState ?? this.audioState,
       uiState: uiState ?? this.uiState,
+      whiteboard: whiteboard ?? this.whiteboard,
     );
   }
 
@@ -663,6 +680,7 @@ class ProjectModel {
         'state': audioState.toJson(),
       },
       'uiState': uiState.toJson(),
+      if (whiteboard != null) 'whiteboard': whiteboard,
     };
     return const JsonEncoder.withIndent('  ').convert(jsonObject);
   }

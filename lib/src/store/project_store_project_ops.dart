@@ -53,20 +53,32 @@ extension ProjectStoreProjectOps on ProjectStore {
       reservedNumbers.add(num);
 
       String relPath;
+      Size size;
       if (_project.formatVersion == 2) {
-        final bytes = await File(path).readAsBytes();
+        final original = await File(path).readAsBytes();
+        final compressed = await compressImageForStorageAsync(
+          original,
+          p.extension(path),
+        );
         relPath = _newAssetKey(
           isAudio: false,
-          bytes: bytes,
-          originalExt: p.extension(path),
+          bytes: compressed.bytes,
+          originalExt: compressed.extension,
         );
-        _syncAssetBytes(relPath, bytes);
+        _syncAssetBytes(relPath, compressed.bytes);
+        // 新内嵌资源尚未写入缓存目录，直接按压缩后的字节解码尺寸
+        final dimensions = await compute<Uint8List, List<int>?>(
+          _decodeImageDimensions,
+          compressed.bytes,
+        );
+        size = dimensions != null && dimensions.length == 2
+            ? Size(dimensions[0].toDouble(), dimensions[1].toDouble())
+            : const Size(220, 140);
       } else {
         relPath = await _fileService.importImageFile(path);
+        final absPath = _resolveAssetAbsolutePath(relPath);
+        size = await _resolveAssetSizeAsync(absPath);
       }
-
-      final absPath = _resolveAssetAbsolutePath(relPath);
-      final size = await _resolveAssetSizeAsync(absPath);
       final name = p.basenameWithoutExtension(path);
       nodes.add(
         NodeModel(
@@ -99,13 +111,14 @@ extension ProjectStoreProjectOps on ProjectStore {
 
       String relPath;
       if (_project.formatVersion == 2) {
-        final bytes = await File(path).readAsBytes();
+        final original = await File(path).readAsBytes();
+        final compressed = await compressAudioFileForStorage(path, original);
         relPath = _newAssetKey(
           isAudio: true,
-          bytes: bytes,
-          originalExt: p.extension(path),
+          bytes: compressed.bytes,
+          originalExt: compressed.extension,
         );
-        _syncAssetBytes(relPath, bytes);
+        _syncAssetBytes(relPath, compressed.bytes);
       } else {
         relPath = await _fileService.importAudioFile(path);
       }
@@ -202,10 +215,20 @@ extension ProjectStoreProjectOps on ProjectStore {
     if (projectFilePath == null) {
       return;
     }
-    final loaded = await _fileService.loadProject(projectFilePath);
+    ProjectLoadResult? loaded;
+    String? loadError;
+    try {
+      loaded = await _fileService.loadProject(projectFilePath);
+    } on ProjectLoadException catch (e) {
+      loadError = e.message;
+    } catch (e, st) {
+      debugPrint('加载项目失败($projectFilePath): $e\n$st');
+      loadError = '$e';
+    }
     _clearLayerHistory();
     _resetRuntimeUiState();
     if (loaded != null) {
+      _clearProjectLoadError();
       _project = loaded.model;
       _injectResolver(loaded.resolver, loaded.assetMap);
       _invalidateDerivedCaches(assetExists: true);
@@ -215,9 +238,10 @@ extension ProjectStoreProjectOps on ProjectStore {
       _cancelAutoSave();
       await _applyAudioStateToPlayer();
       _notifyStoreListeners();
-      final currentTrackId = _project.audioState.currentTrackId;
-      if (currentTrackId != null) {
-        ensureTrackBpms(trackIds: [currentTrackId]);
+      // 打开项目后后台按顺序分析全部尚未分析的曲目，供循环节拍与页面同步使用
+      final trackIds = _project.tracks.map((track) => track.id).toList();
+      if (trackIds.isNotEmpty) {
+        ensureTrackBpms(trackIds: trackIds);
       }
       return;
     }
@@ -228,17 +252,48 @@ extension ProjectStoreProjectOps on ProjectStore {
     );
     _refreshIdSeedFromProject();
     await _applyAudioStateToPlayer();
+    if (loadError != null) {
+      // 文件存在但无法读取:不触发自动保存,避免空项目覆盖原文件
+      _recordProjectLoadError(
+        '项目文件读取失败：$projectFilePath\n$loadError\n\n'
+        '已暂停自动保存，原项目文件未被覆盖。请确认文件完整，或使用兼容新旧格式的客户端重新打开。',
+        blockSave: true,
+      );
+      _invalidateDerivedCaches(assetExists: true);
+      _notifyStoreListeners();
+      return;
+    }
+    _clearProjectLoadError();
     _onProjectChanged();
   }
 
   async_lib.Future<void> createOrOpenProjectInDirectory(
     String projectFilePath,
   ) async {
+    ProjectLoadResult? loaded;
+    String? loadError;
+    try {
+      loaded = await _fileService.loadProject(projectFilePath);
+    } on ProjectLoadException catch (e) {
+      loadError = e.message;
+    } catch (e, st) {
+      debugPrint('打开项目失败($projectFilePath): $e\n$st');
+      loadError = '$e';
+    }
+    if (loadError != null) {
+      // 读取失败时保留当前项目与路径，避免把空项目自动保存覆盖到原文件
+      _recordProjectLoadError(
+        '无法打开项目文件：$projectFilePath\n$loadError\n\n当前项目保持不变。',
+        blockSave: false,
+      );
+      _notifyStoreListeners();
+      return;
+    }
+
     await _stopAudioSession();
     _setProjectFilePath(projectFilePath);
     _clearLayerHistory();
 
-    final loaded = await _fileService.loadProject(projectFilePath);
     final fallback = ProjectLoadResult(
       model: ProjectModel.initial(),
       resolver: LegacyAssetResolver(p.dirname(projectFilePath)),
@@ -246,6 +301,7 @@ extension ProjectStoreProjectOps on ProjectStore {
     );
     final result = loaded ?? fallback;
 
+    _clearProjectLoadError();
     _injectResolver(result.resolver, result.assetMap);
     _project = result.model;
 
@@ -260,9 +316,9 @@ extension ProjectStoreProjectOps on ProjectStore {
     _cancelAutoSave();
     await _applyAudioStateToPlayer();
     _notifyStoreListeners();
-    final currentTrackId = _project.audioState.currentTrackId;
-    if (currentTrackId != null) {
-      ensureTrackBpms(trackIds: [currentTrackId]);
+    final trackIds = _project.tracks.map((track) => track.id).toList();
+    if (trackIds.isNotEmpty) {
+      ensureTrackBpms(trackIds: trackIds);
     }
   }
 
@@ -277,6 +333,7 @@ extension ProjectStoreProjectOps on ProjectStore {
           ProjectFileService.defaultProjectFileName,
         );
     _setProjectFilePath(targetFile);
+    _clearProjectLoadError();
     await _stopAudioSession();
     _clearLayerHistory();
 
@@ -359,8 +416,14 @@ extension ProjectStoreProjectOps on ProjectStore {
       return false;
     }
 
+    final normalized = p.normalize(path);
+    final changedPath = _projectFilePath == null ||
+        normalized.toLowerCase() != _projectFilePath!.toLowerCase();
     try {
-      _setProjectFilePath(path);
+      _setProjectFilePath(normalized);
+      if (changedPath) {
+        _clearProjectLoadError();
+      }
       await _saveNow();
       _notifyStoreListeners();
       return true;
@@ -372,7 +435,13 @@ extension ProjectStoreProjectOps on ProjectStore {
 
   /// 保存到指定路径，不弹文件选择器，供外部控制面使用。
   async_lib.Future<void> saveToPath(String projectFilePath) async {
-    _setProjectFilePath(projectFilePath);
+    final normalized = p.normalize(projectFilePath);
+    final changedPath = _projectFilePath == null ||
+        normalized.toLowerCase() != _projectFilePath!.toLowerCase();
+    _setProjectFilePath(normalized);
+    if (changedPath) {
+      _clearProjectLoadError();
+    }
     await _saveNow();
   }
 
@@ -391,6 +460,7 @@ extension ProjectStoreProjectOps on ProjectStore {
     _restoreStoredUiState();
     _resetRuntimeUiState();
     _assetSizeCache.clear();
+    _clearProjectLoadError();
     _markLatestProjectJsonDirty();
     await _applyAudioStateToPlayer();
     _notifyStoreListeners();

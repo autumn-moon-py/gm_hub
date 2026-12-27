@@ -6,6 +6,8 @@ import 'package:audio_decoder/audio_decoder.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'diag/event_log.dart';
+
 /// 曲目音频分析结果：BPM 与可听循环区间。
 ///
 /// [loopStartMs]/[loopEndMs] 会裁掉首尾静音，避免循环时出现明显空拍。
@@ -14,10 +16,14 @@ class TrackAudioAnalysis {
   final int loopStartMs;
   final int loopEndMs;
 
+  /// 可听区间平均响度（RMS dBFS），用于单曲响度补偿。
+  final double loudnessDb;
+
   const TrackAudioAnalysis({
     required this.bpm,
     required this.loopStartMs,
     required this.loopEndMs,
+    this.loudnessDb = -60,
   });
 }
 
@@ -72,30 +78,64 @@ class BpmDetector {
         bpm: values[0],
         loopStartMs: values[1].round(),
         loopEndMs: values[2].round(),
+        loudnessDb: values.length > 3 ? values[3] : -60,
       );
       _cache[absolutePath] = analysis;
       return analysis;
     } catch (e, st) {
       debugPrint('音频分析失败: $absolutePath\n$e\n$st');
+      EventLog.instance.error(
+        '音频解码分析失败: $e',
+        source: 'bpm',
+        extra: {'path': absolutePath},
+      );
       _cache[absolutePath] = null;
       return null;
     }
   }
 }
 
-/// 返回 [bpm, loopStartMs, loopEndMs]。
+/// 返回 [bpm, loopStartMs, loopEndMs, loudnessDb]。
 List<double> _analyzeAudioInIsolate(Uint8List pcmBytes) {
   if (pcmBytes.lengthInBytes < 4) {
-    return <double>[0, 0, 0];
+    return <double>[0, 0, 0, -60];
   }
-  final samples = pcmBytes.buffer.asInt16List(
-    pcmBytes.offsetInBytes,
-    pcmBytes.lengthInBytes >> 1,
+  // 部分来源的 Uint8List 视图偏移不是 2 的倍数，asInt16List 会报对齐异常，先复制对齐
+  final aligned = pcmBytes.offsetInBytes.isEven
+      ? pcmBytes
+      : Uint8List.fromList(pcmBytes);
+  final samples = aligned.buffer.asInt16List(
+    aligned.offsetInBytes,
+    aligned.lengthInBytes >> 1,
   );
   final durationMs = samples.length / BpmDetector.sampleRate * 1000.0;
   final bounds = _detectAudibleBounds(samples, durationMs);
   final bpm = _estimateBpm(samples);
-  return <double>[bpm, bounds[0], bounds[1]];
+  final loudnessDb = _estimateLoudnessDb(samples, bounds[0], bounds[1]);
+  return <double>[bpm, bounds[0], bounds[1], loudnessDb];
+}
+
+/// 计算可听区间的平均响度（RMS dBFS）。
+double _estimateLoudnessDb(Int16List samples, double startMs, double endMs) {
+  final sr = BpmDetector.sampleRate;
+  var start = (startMs / 1000.0 * sr).floor();
+  var end = (endMs / 1000.0 * sr).ceil();
+  if (start < 0) start = 0;
+  if (end > samples.length) end = samples.length;
+  if (end <= start) {
+    start = 0;
+    end = samples.length;
+  }
+  if (end <= start) return -60;
+  var sum = 0.0;
+  for (var i = start; i < end; i++) {
+    final value = samples[i] / 32768.0;
+    sum += value * value;
+  }
+  final rms = math.sqrt(sum / (end - start));
+  if (rms <= 1e-6) return -60;
+  final db = 20 * math.log(rms) / math.ln10;
+  return db.clamp(-60.0, 0.0).toDouble();
 }
 
 /// 扫描首尾静音，返回可听区间（毫秒）。

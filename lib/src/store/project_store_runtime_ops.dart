@@ -228,16 +228,21 @@ extension ProjectStoreRuntimeOps on ProjectStore {
       if (file == null) {
         return false;
       }
-      final bytes = await File(file.path).readAsBytes();
-      final nextPath = _project.formatVersion == 2
-          ? _newAssetKey(
-              isAudio: false,
-              bytes: bytes,
-              originalExt: p.extension(file.path),
-            )
-          : await _fileService.importImageFile(file.path);
+      final String nextPath;
       if (_project.formatVersion == 2) {
-        _syncAssetBytes(nextPath, bytes);
+        final original = await File(file.path).readAsBytes();
+        final compressed = await compressImageForStorageAsync(
+          original,
+          p.extension(file.path),
+        );
+        nextPath = _newAssetKey(
+          isAudio: false,
+          bytes: compressed.bytes,
+          originalExt: compressed.extension,
+        );
+        _syncAssetBytes(nextPath, compressed.bytes);
+      } else {
+        nextPath = await _fileService.importImageFile(file.path);
       }
       _pushLayerHistorySnapshot();
       _project = _project.copyWith(
@@ -379,6 +384,9 @@ extension ProjectStoreRuntimeOps on ProjectStore {
     final filePath = _projectFilePath;
     if (filePath == null || filePath.isEmpty) {
       return;
+    }
+    if (_projectLoadFailed) {
+      throw StateError('项目加载失败，已阻止覆盖原文件: $filePath');
     }
     final saveSw = Stopwatch()..start();
     final assetTotalBytes =

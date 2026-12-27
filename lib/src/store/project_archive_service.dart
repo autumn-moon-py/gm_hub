@@ -117,6 +117,7 @@ class ProjectArchiveService {
         'state': model.audioState.toJson(),
       },
       'uiState': model.uiState.toJson(),
+      if (model.whiteboard != null) 'whiteboard': model.whiteboard,
     });
   }
 

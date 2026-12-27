@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 
 import '../controller/project_controller.dart';
 import '../service/diag/screenshot_service.dart';
+import '../store/project_store.dart';
 import 'facade/project_ui_facade.dart';
 import 'main_shell/stage_content.dart';
 import 'widgets/bgm_panel.dart';
@@ -29,10 +30,94 @@ class MainShell extends GetView<ProjectController> {
           onDelete: () {
             controller.deleteSelected();
           },
-          child: MainShellBody(ui: ui),
+          child: _ProjectLoadErrorWatcher(
+            store: store,
+            child: MainShellBody(ui: ui),
+          ),
         ),
       ),
     );
+  }
+}
+
+/// 监听项目加载失败并弹出明确提示，避免用户只看到空白舞台却不知道原因。
+class _ProjectLoadErrorWatcher extends StatefulWidget {
+  const _ProjectLoadErrorWatcher({
+    required this.store,
+    required this.child,
+  });
+
+  final ProjectStore store;
+  final Widget child;
+
+  @override
+  State<_ProjectLoadErrorWatcher> createState() =>
+      _ProjectLoadErrorWatcherState();
+}
+
+class _ProjectLoadErrorWatcherState extends State<_ProjectLoadErrorWatcher> {
+  int _lastShownSeq = 0;
+  bool _dialogShowing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_onStoreChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowError());
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  void _onStoreChanged() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowError());
+  }
+
+  void _maybeShowError() {
+    if (!mounted || _dialogShowing) {
+      return;
+    }
+    final store = widget.store;
+    final message = store.projectLoadError;
+    if (message == null || store.projectLoadErrorSeq <= _lastShownSeq) {
+      return;
+    }
+    _lastShownSeq = store.projectLoadErrorSeq;
+    _dialogShowing = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _dialogShowing = false;
+        return;
+      }
+      try {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('项目打开失败'),
+            content: SizedBox(
+              width: 460,
+              child: SelectableText(message),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('知道了'),
+              ),
+            ],
+          ),
+        );
+      } finally {
+        _dialogShowing = false;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return widget.child;
   }
 }
 

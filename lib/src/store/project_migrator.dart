@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../model/project_model.dart';
+import '../service/asset_compression.dart';
 
 enum MissingAssetChoice {
   skip,
@@ -68,9 +69,10 @@ class ProjectMigrator {
     required List<int> bytes,
     required String sourcePath,
     required AssetRefKind kind,
+    String? extensionOverride,
   }) {
     final hash = sha256.convert(bytes).toString().substring(0, 8);
-    final ext = p.extension(sourcePath);
+    final ext = extensionOverride ?? p.extension(sourcePath);
     final prefix = kind == AssetRefKind.audio ? 'audio' : 'img';
     return 'assets/${prefix}_$hash$ext';
   }
@@ -108,18 +110,35 @@ class ProjectMigrator {
     );
   }
 
-  // 纯函数:读字节 + 生成 assetMap + oldToNew(可在 isolate 中运行)
-  static ({Map<String, List<int>> assetMap, Map<String, String> oldToNew})
-      _readAssets(List<AssetRefEntry> presentRefs) {
+  // 纯函数:读字节 + 压缩 + 生成 assetMap + oldToNew(可在 isolate 中运行)
+  static Future<({Map<String, List<int>> assetMap, Map<String, String> oldToNew})>
+      _readAssets(List<AssetRefEntry> presentRefs) async {
     final assetMap = <String, List<int>>{};
     final oldToNew = <String, String>{};
     for (final ref in presentRefs) {
       try {
-        final bytes = File(ref.absolutePath).readAsBytesSync();
+        var bytes = File(ref.absolutePath).readAsBytesSync();
+        String? extOverride;
+        if (ref.kind == AssetRefKind.image) {
+          final compressed = compressImageForStorage(
+            bytes,
+            p.extension(ref.absolutePath),
+          );
+          bytes = compressed.bytes;
+          extOverride = compressed.extension;
+        } else if (ref.kind == AssetRefKind.audio) {
+          final compressed = await compressAudioFileForStorage(
+            ref.absolutePath,
+            bytes,
+          );
+          bytes = compressed.bytes;
+          extOverride = compressed.extension;
+        }
         final newKey = _buildAssetKey(
           bytes: bytes,
           sourcePath: ref.absolutePath,
           kind: ref.kind,
+          extensionOverride: extOverride,
         );
         assetMap[newKey] = bytes;
         // 多引用同源时,旧路径都映射到同一新 key

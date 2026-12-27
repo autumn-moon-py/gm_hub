@@ -7,16 +7,22 @@
 4. 默认不主动执行静态分析，例如 `flutter analyze`、`dart analyze`；仅在用户明确要求时执行。
 5. 涉及源码读取时，先按 BOM 判断编码，再显式解码；新增和修改文件统一使用 UTF-8，优先 UTF-8 without BOM。
 6. 默认不主动执行编译命令，例如 `flutter build`、`flutter run`；仅在用户明确要求时执行。
+7. 已打包/调试 exe 不支持 Dart 热重载；需要验证 Dart 改动时应重新构建并重启 exe。
+8. Flutter 相关命令统一使用 `fvm flutter` / `fvm dart`。
 
-## 计划文档同步
-1. MCP / CLI 相关的设计、实现与范围调整，以 `docs/MCP_CLI_PLAN.md` 为唯一计划源。
-2. 动手前先读该文档确认当前阶段；每完成一个任务项，同步更新其「进度看板」与「变更日志」，并在同一次改动中完成。
-3. 计划与代码冲突时，先修计划再修代码，不允许只改代码不改计划。
+## 会话台双向同步约定
+
+- 网页剧情图层通过房间广播回到 `RoomSession`，由 `ProjectStore.applyRemoteStageLayers` 写回本地项目：
+  - 已有图片沿用本地 `asset`；缺失资源可按 hash 从 R2 下载；
+  - 文字图层若本地已重命名，网页传来的空名/“文字”/“文本”等通用名不得覆盖本地名称；
+  - 写回后通过 `_onProjectChanged()` 触发自动保存，应用远程图层期间不重新发布 stage。
+- 白板场景保存在 `ProjectModel.whiteboard`，网页的 `whiteboard` / `whiteboard:update` 消息由 `RoomSession` 合并后调用 `ProjectStore.updateWhiteboard` 并交给自动保存；连接时若房间没有白板而本地存有白板，则通过 `whiteboard:publish` 回推。
+- 发布阶段快照时 `RoomSession` 记录 `_lastPublishedLayersSignature`，用于忽略自己发布的回显，避免同步循环。
+- 连接名统一为“主持人”；BGM 曲目清单随 `stage.audio` 同步。
 
 ## AI 调试通道（MCP / CLI）
 
-应用内自带本地 Gateway，把项目、图层、变换、骰子、音频、房间与截图暴露为 HTTP 接口；
-`tool/` 下两个 Dart 入口，无需第三方运行时。**使用前必须先启动应用**，否则连不上。
+应用内自带本地 Gateway（`127.0.0.1:45873`），把项目、图层、变换、骰子、音频、房间与截图暴露为 HTTP 接口；`tool/` 下两个 Dart 入口，无需第三方运行时。**使用前必须先启动应用**，否则连不上。
 
 ### 前置
 
@@ -26,7 +32,7 @@
 
 ### CLI（推荐先用它摸清能力）
 
-```bash
+```powershell
 fvm dart tool/gmhub_cli.dart list                  # 列出全部路由，先看有什么
 fvm dart tool/gmhub_cli.dart capabilities          # 完整自描述
 fvm dart tool/gmhub_cli.dart state --full --pretty # 项目 JSON + 运行时 + 窗口
@@ -56,5 +62,4 @@ fvm dart tool/gmhub_cli.dart errors                # 最近异常
 
 ### 一键自检
 
-`scripts/ai-debug-smoke.ps1` 会串起 11 步主链路（状态、建组、建文字、变换、对齐、撤销、保存、截图、事件），
-失败时打印首个断点。改动 Gateway、store 适配层或 MCP 后应跑一次。
+`scripts/ai-debug-smoke.ps1` 会串起 11 步主链路（状态、建组、建文字、变换、对齐、撤销、保存、截图、事件），失败时打印首个断点。改动 Gateway、store 适配层或 MCP 后应跑一次。

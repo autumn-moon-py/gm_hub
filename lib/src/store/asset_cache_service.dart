@@ -39,17 +39,22 @@ class _CacheMeta {
 }
 
 class AssetCacheService {
-  static Directory get _cacheRoot {
-    final appData = Platform.environment['APPDATA'];
-    final base = (appData == null || appData.isEmpty)
-        ? Directory.current.path
-        : appData;
-    final dir = Directory(p.join(base, 'gm_hub', 'project_cache'));
+  static Directory _resolveRoot(Directory? override) {
+    final dir = override ??
+        () {
+          final appData = Platform.environment['APPDATA'];
+          final base = (appData == null || appData.isEmpty)
+              ? Directory.current.path
+              : appData;
+          return Directory(p.join(base, 'gm_hub', 'project_cache'));
+        }();
     if (!dir.existsSync()) {
       dir.createSync(recursive: true);
     }
     return dir;
   }
+
+  static Directory get _cacheRoot => _resolveRoot(null);
 
   static String _computeCacheKey(String projectFilePath) {
     // Windows 路径不区分大小写,统一小写避免同一文件产生多份缓存
@@ -59,8 +64,13 @@ class AssetCacheService {
     return sha256.convert(bytes).toString();
   }
 
-  static Directory _cacheDir(String projectFilePath) {
-    return Directory(p.join(_cacheRoot.path, _computeCacheKey(projectFilePath)));
+  static Directory _cacheDir(
+    String projectFilePath, {
+    Directory? rootOverride,
+  }) {
+    return Directory(
+      p.join(_resolveRoot(rootOverride).path, _computeCacheKey(projectFilePath)),
+    );
   }
 
   static Directory? tryGetValidCache(String projectFilePath) {
@@ -100,11 +110,12 @@ class AssetCacheService {
     required String projectFilePath,
     required Map<String, List<int>> assetMap,
     required ProjectModel model,
+    Directory? cacheRootOverride,
   }) async {
     final sourceFile = File(projectFilePath);
     final stat = sourceFile.statSync();
 
-    final cacheDir = _cacheDir(projectFilePath);
+    final cacheDir = _cacheDir(projectFilePath, rootOverride: cacheRootOverride);
     if (cacheDir.existsSync()) {
       await cacheDir.delete(recursive: true);
     }

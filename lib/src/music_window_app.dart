@@ -33,7 +33,7 @@ class _MusicWindowAppState extends State<MusicWindowApp> {
   String? _currentTrackId;
   bool _isPlaying = false;
   bool _loop = true;
-  double _volume = 0.3;
+  double _volume = 0.4;
   bool _initialized = false;
   bool _volumeDragging = false;
   bool _searchVisible = false;
